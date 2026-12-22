@@ -1,0 +1,54 @@
+<Window x:Class="FastClip.UI.MainWindow" xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" xmlns:l="using:FastClip.UI" Title="FastClip">
+  <Grid x:Name="Root" Background="{ThemeResource Surface}" >
+    <Grid.RowDefinitions><RowDefinition Height="36"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/><RowDefinition Height="28"/><RowDefinition Height="46"/></Grid.RowDefinitions>
+    <Grid Visibility="Collapsed"><Border x:Name="P1" Background="{ThemeResource Surface}"/><Border x:Name="P2" Background="{ThemeResource Chip}"/><Border x:Name="P3" Background="{ThemeResource Selected}"/><Border x:Name="P4" Background="{ThemeResource Ink}"/><Border x:Name="P5" Background="{ThemeResource Ink2}"/><Border x:Name="P6" Background="{ThemeResource Mark}"/></Grid>
+    <Grid x:Name="Top">
+      <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+      <Button x:Name="ByApp" Grid.Column="1" Style="{StaticResource Quiet}" IsTabStop="False" Width="32" Height="28" Padding="0" VerticalAlignment="Center" AutomationProperties.Name="Программа" ToolTipService.ToolTip="Из какой программы"><FontIcon x:Name="ByAppIcon" Glyph="&#xE71C;" FontSize="14"/></Button>
+      <Button x:Name="ByDate" Grid.Column="2" Style="{StaticResource Quiet}" IsTabStop="False" Width="32" Height="28" Padding="0" Margin="0,0,9,0" VerticalAlignment="Center" AutomationProperties.Name="Перейти к дате" ToolTipService.ToolTip="Перейти к дате (Ctrl+G)"><FontIcon Glyph="&#xE787;" FontSize="14"/></Button>
+      <StackPanel x:Name="Kinds" Orientation="Horizontal" VerticalAlignment="Center" Margin="8,2,0,0" Spacing="1"><Button x:Name="K0" Style="{StaticResource Quiet}" IsTabStop="False"/><Button x:Name="K1" Style="{StaticResource Quiet}" IsTabStop="False"/><Button x:Name="K2" Style="{StaticResource Quiet}" IsTabStop="False"/><Button x:Name="K3" Style="{StaticResource Quiet}" IsTabStop="False"/><Button x:Name="K4" Style="{StaticResource Quiet}" IsTabStop="False"/><Button x:Name="K5" Style="{StaticResource Quiet}" IsTabStop="False"/></StackPanel>
+    </Grid>
+    <Grid x:Name="Middle" Grid.Row="1">
+      <l:RowsPanel x:Name="Rows" Background="Transparent" Margin="8,2,14,0" AutomationProperties.Name="История"/>
+      <ScrollBar x:Name="Bar" Orientation="Vertical" HorizontalAlignment="Right" IndicatorMode="MouseIndicator" IsTabStop="False" Margin="0,2,5,2"/>
+      <Border x:Name="Bubble" HorizontalAlignment="Right" VerticalAlignment="Center" Margin="0,0,26,0" Padding="12,6,12,7" CornerRadius="8" Background="{ThemeResource Mark}" Visibility="Collapsed"><TextBlock x:Name="BubbleText" Foreground="White" FontSize="13"/></Border>
+      <TextBlock x:Name="Empty" TextWrapping="Wrap" TextAlignment="Center" MaxWidth="300" HorizontalAlignment="Center" VerticalAlignment="Center" Foreground="{ThemeResource Ink2}" FontSize="14" Visibility="Collapsed"/>
+    </Grid>
+    <Grid x:Name="Look" Grid.Row="2" Height="252" Margin="10,6,10,0" CornerRadius="10" Background="{ThemeResource Pane}" BorderBrush="{ThemeResource Line}" BorderThickness="1" Visibility="Collapsed">
+      <Grid.RowDefinitions><RowDefinition Height="*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+      <ScrollViewer x:Name="TextPane" Padding="14,10,14,8"><TextBlock x:Name="TextBody" TextWrapping="Wrap" IsTextSelectionEnabled="True" FontSize="13.5" LineHeight="19" Foreground="{ThemeResource Ink}"/></ScrollViewer>
+      <Image x:Name="Picture" Stretch="Uniform" Margin="10" Visibility="Collapsed"/>
+      <Grid Grid.Row="1" Padding="14,4,6,5" BorderBrush="{ThemeResource Line}" BorderThickness="0,1,0,0">
+        <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+        <TextBlock x:Name="MetaTitle" FontSize="12.5" Foreground="{ThemeResource Ink2}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
+        <Button x:Name="OpenIt" Grid.Column="1" Style="{StaticResource Quiet}" FontSize="12.5" Foreground="{ThemeResource Mark}"/>
+      </Grid>
+    </Grid>
+    <ScrollViewer x:Name="Options" Grid.Row="1" Grid.RowSpan="3" Background="{ThemeResource Surface}" Visibility="Collapsed" Padding="18,10,18,14">
+      <StackPanel x:Name="OptionsBody" Spacing="16"/>
+    </ScrollViewer>
+    <TextBlock x:Name="Foot" Grid.Row="3" FontSize="12" Margin="18,2,18,0" Foreground="{ThemeResource Ink2}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
+    <Grid x:Name="Many" Grid.Row="3" Margin="8,2,8,0" CornerRadius="7" Background="{ThemeResource Selected}" Visibility="Collapsed">
+      <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+      <TextBlock x:Name="ManyText" FontSize="12.5" Margin="10,0,0,1" Foreground="{ThemeResource Ink}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
+      <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+        <Button x:Name="ManyPaste" Style="{StaticResource Quiet}" IsTabStop="False" FontSize="12.5" Padding="8,2,8,3" Foreground="{ThemeResource Ink}" Content="Вставить"/>
+        <Button x:Name="ManyPin" Style="{StaticResource Quiet}" IsTabStop="False" FontSize="12.5" Padding="8,2,8,3" Foreground="{ThemeResource Ink}" Content="В избранное"/>
+        <Button x:Name="ManyDelete" Style="{StaticResource Quiet}" IsTabStop="False" FontSize="12.5" Padding="8,2,8,3" Foreground="{ThemeResource Ink}" Content="Удалить"/>
+      </StackPanel>
+    </Grid>
+    <Grid Grid.Row="4" Margin="10,2,8,8" ColumnSpacing="2">
+      <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+      <Border x:Name="Field" CornerRadius="9" Background="{ThemeResource Chip}" Margin="0,0,4,0"/>
+      <FontIcon Glyph="&#xE721;" FontSize="14" Foreground="{ThemeResource Ink2}" HorizontalAlignment="Left" Margin="13,1,0,0"/>
+      <TextBox x:Name="Query" BorderThickness="0" Margin="33,0,8,0" VerticalAlignment="Center" FontSize="14.5" Foreground="{ThemeResource Ink}" IsSpellCheckEnabled="False" AutomationProperties.Name="Поиск по истории">
+        <TextBox.Resources>
+          <SolidColorBrush x:Key="TextControlBackground" Color="Transparent"/><SolidColorBrush x:Key="TextControlBackgroundPointerOver" Color="Transparent"/><SolidColorBrush x:Key="TextControlBackgroundFocused" Color="Transparent"/>
+          <Thickness x:Key="TextControlBorderThemeThicknessFocused">0</Thickness><SolidColorBrush x:Key="TextControlBorderBrushFocused" Color="Transparent"/>
+        </TextBox.Resources>
+      </TextBox>
+      <Button x:Name="Eye" Grid.Column="1" Style="{StaticResource Quiet}" IsTabStop="False" Width="36" Height="36" Padding="0" CornerRadius="9" AutomationProperties.Name="Просмотр записи" ToolTipService.ToolTip="Просмотр (F3)"><FontIcon Glyph="&#xE7B3;" FontSize="16"/></Button>
+      <Button x:Name="Gear" Grid.Column="2" Style="{StaticResource Quiet}" IsTabStop="False" Width="36" Height="36" Padding="0" CornerRadius="9" AutomationProperties.Name="Настройки" ToolTipService.ToolTip="Настройки"><FontIcon x:Name="GearIcon" Glyph="&#xE713;" FontSize="16"/></Button>
+    </Grid>
+  </Grid>
+</Window>

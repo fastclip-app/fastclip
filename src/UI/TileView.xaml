@@ -1,0 +1,7 @@
+<UserControl x:Class="FastClip.UI.TileView" xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" IsTabStop="False">
+  <Border x:Name="Frame" Margin="3" CornerRadius="7" BorderThickness="2" Background="{ThemeResource Chip}">
+    <Grid CornerRadius="5"><Image x:Name="Pic" Stretch="UniformToFill" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+      <Border VerticalAlignment="Bottom" HorizontalAlignment="Left" Background="#99000000" CornerRadius="4" Margin="5" Padding="5,1,5,2"><TextBlock x:Name="Note" FontSize="11" Foreground="White"/></Border>
+      <FontIcon x:Name="Star" Glyph="&#xE735;" FontSize="13" Foreground="#FFC83D" HorizontalAlignment="Right" VerticalAlignment="Top" Margin="6" Visibility="Collapsed"/></Grid>
+  </Border>
+</UserControl>
