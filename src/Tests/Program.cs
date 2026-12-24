@@ -88,7 +88,6 @@ Group("картинка из версии 1.0.0 узнаётся по старо
     foreach (int n in new[] { 1, 3, 8, 9, 31, 64 }) { var b = new byte[n * 4]; Ok(Dib.AlphaRange(b) == (true, false), "альфа 0"); Array.Fill(b, (byte)255); Ok(Dib.AlphaRange(b) == (false, true), "альфа 255"); b[^1] = 7; Ok(Dib.AlphaRange(b) == (false, false), "альфа в последней точке"); }
     Directory.Delete(d4, true);
 });
-Group("длинный снимок: склейка кадров", () => Scroll.Run(Ok));
 Group("проверка и копия базы во время записи", () => {
     string d2 = dir + "-stress"; int bad = 0, runs = 0; string first = ""; bool stop = false;
     using (var s = new Store(d2)) {

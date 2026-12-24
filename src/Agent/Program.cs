@@ -42,7 +42,6 @@ static unsafe class Program
             for (int i = 0; i < 200 && IsWindow(old); i++) Thread.Sleep(100);
             return IsWindow(old) ? 1 : 0;
         }
-        if (args.Contains("--long-shot")) return LongShot.Run(args); // отдельный короткий процесс
         Directory.CreateDirectory(_dir);
         Log.File = Path.Combine(_dir, "fastclip.log");
         AppDomain.CurrentDomain.UnhandledException += (_, e) => Log.Write("СБОЙ " + e.ExceptionObject);
@@ -62,7 +61,7 @@ static unsafe class Program
 
             // Всё нужное читаем до запуска потоков: дальше базой владеет только писатель
             long count = _store.Main.Long("SELECT count(*) FROM clips");
-            string key = _store.Get("hotkey"); bool first = key.Length == 0; if (!first) _hotkey = key; _shotKey = _store.Get("hotkey.shot"); _paused = _store.Get("paused") == "1"; _muted = _store.Get("muted");
+            string key = _store.Get("hotkey"); bool first = key.Length == 0; if (!first) _hotkey = key; _paused = _store.Get("paused") == "1"; _muted = _store.Get("muted");
             _store.HandOff();
             _shell = MakeWindow(Ipc.AgentClass(_dir), &ShellProc, 0);
             _taskbarCreated = RegisterWindowMessageW("TaskbarCreated");
@@ -71,7 +70,7 @@ static unsafe class Program
             new Thread(Reader) { Name = "reader", IsBackground = true, Priority = ThreadPriority.Highest }.Start();
             new Thread(Listener) { Name = "listener", IsBackground = true, Priority = ThreadPriority.Highest }.Start();
             new Thread(Squeezer) { Name = "squeezer", IsBackground = true, Priority = ThreadPriority.BelowNormal }.Start(); SqueezeNow.Set(); // черновики прошлого запуска
-            Tray(0); if (first) PickKey(); else RegisterKey(); RegisterShotKey();
+            Tray(0); if (first) PickKey(); else RegisterKey();
             if (!args.Contains("--no-ui")) StartUi();
             SetTimer(_shell, 1, 3_600_000, 0); // раз в час: резервная копия и очистка корзины
             Work.Add(Maintain);
@@ -278,32 +277,6 @@ static unsafe class Program
         Tray(1);
     }
 
-    static string _shotKey = "";
-    static readonly string[] ShotChoice = ["3,44", "12,44", "3,83"]; // Ctrl+Alt+PrtSc, Win+Shift+PrtSc, Ctrl+Alt+S
-    static void RegisterShotKey()
-    {
-        if (_shotKey.Length == 0) // первый запуск: берём первое свободное и запоминаем
-        {
-            _shotKey = Array.Find(ShotChoice, TryShotKey) ?? ShotChoice[0];
-            string k = _shotKey; Work.Add(() => _store.Set("hotkey.shot", k));
-        }
-        bool ok = TryShotKey(_shotKey);
-        Work.Add(() => { _store.Set("hotkey.shot.ok", ok ? "1" : "0"); PostMessageW(_uiWnd, Ipc.Status, 0, 0); });
-        if (!ok) Log.Write("клавиша длинного снимка занята: " + _shotKey);
-    }
-
-    static bool TryShotKey(string key)
-    {
-        UnregisterHotKey(_shell, 2);
-        return key.Split(',') is [var m, var k] && uint.TryParse(m, out uint mod) && uint.TryParse(k, out uint vk) && (vk == 0 || RegisterHotKey(_shell, 2, mod | 0x4000, vk));
-    }
-
-    static void StartLongShot()
-    {
-        using var p = Process.Start(new ProcessStartInfo(Environment.ProcessPath!) { ArgumentList = { "--long-shot", "--data", _dir }, UseShellExecute = false });
-        if (p is not null) AllowSetForegroundWindow((uint)p.Id);
-    }
-
     static void Tray(uint msg, string info = "")
     {
         var d = new NOTIFYICONDATAW { Size = (uint)sizeof(NOTIFYICONDATAW), Hwnd = _shell, Id = 1, Flags = 1 | 2 | 4 | 0x80, Callback = WM_TRAY, Icon = _icon };
@@ -325,7 +298,6 @@ static unsafe class Program
     {
         nint m = CreatePopupMenu();
         AppendMenuW(m, 0, 1, "Открыть историю");
-        AppendMenuW(m, 0, 4, "Длинный снимок с прокруткой");
         AppendMenuW(m, 0x800, 0, null);
         AppendMenuW(m, _paused ? 8u : 0u, 2, "Приостановить запись");
         AppendMenuW(m, Autostart ? 8u : 0u, 3, "Запускать вместе с Windows");
@@ -340,7 +312,6 @@ static unsafe class Program
             case 1: Show(); break;
             case 2: _paused = !_paused; bool on = _paused; Work.Add(() => { _store.Set("paused", on ? "1" : "0"); PostMessageW(_uiWnd, Ipc.Status, 0, 0); }); Tray(1); break;
             case 3: Autostart = !Autostart; break;
-            case 4: StartLongShot(); break;
             case 5: Process.Start(new ProcessStartInfo("explorer.exe", $"\"{_dir}\"") { UseShellExecute = false }); break;
             case 9: PostQuitMessage(0); break;
         }
@@ -352,7 +323,6 @@ static unsafe class Program
         switch (key)
         {
             case "hotkey": _hotkey = value; RegisterKey(); break; // этот код уже идёт в потоке окна
-            case "hotkey.shot": _shotKey = value; RegisterShotKey(); break;
             case "muted": _muted = value; break;
             case "paused": _paused = value == "1"; Tray(1); break;
             case "autostart": Autostart = value == "1"; break;
@@ -366,7 +336,7 @@ static unsafe class Program
         {
             switch (msg)
             {
-                case WM_HOTKEY: if (w == 2) StartLongShot(); else Show(); return 0;
+                case WM_HOTKEY: Show(); return 0;
                 case WM_TRAY:
                     uint ev = (uint)l & 0xFFFF;
                     if (ev is 0x400 or 0x401) Show(); // щелчок или клавиатура

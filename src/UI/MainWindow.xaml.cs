@@ -380,12 +380,12 @@ public sealed partial class MainWindow : Window
 
     // ---------- клавиши ----------
 
-    string? _catchKey; // какое сочетание сейчас задают
+    bool _catchKey;
     void Keys(object sender, KeyRoutedEventArgs e)
     {
         static bool Down(int vk) => GetAsyncKeyState(vk) < 0;
         bool ctrl = Down(0x11), shift = Down(0x10), alt = Down(0x12);
-        if (_catchKey is not null) { e.Handled = true; CatchHotkey((int)e.Key, ctrl, shift, alt, Down(0x5B) || Down(0x5C)); return; }
+        if (_catchKey) { e.Handled = true; CatchHotkey((int)e.Key, ctrl, shift, alt, Down(0x5B) || Down(0x5C)); return; }
         if (Command(e.Key, ctrl, shift)) e.Handled = true;
     }
 
@@ -681,7 +681,7 @@ public sealed partial class MainWindow : Window
     Dictionary<string, string> _set = [];
     async Task Status()
     {
-        _set = await _db.Run(s => new[] { "hotkey", "hotkey.ok", "hotkey.shot", "hotkey.shot.ok", "paused", "muted", "window", "preview" }.ToDictionary(k => k, k => s.Get(k)));
+        _set = await _db.Run(s => new[] { "hotkey", "hotkey.ok", "paused", "muted", "window", "preview" }.ToDictionary(k => k, k => s.Get(k)));
         _status = _set["paused"] == "1" ? "Запись приостановлена: новые копии не сохраняются" : "";
         Foot.Text = Hint();
         if (Options.Visibility == Visibility.Visible) BuildOptions();
@@ -689,7 +689,7 @@ public sealed partial class MainWindow : Window
 
     void ToggleOptions()
     {
-        bool on = Options.Visibility != Visibility.Visible; _catchKey = null;
+        bool on = Options.Visibility != Visibility.Visible; _catchKey = false;
         Options.Visibility = on ? Visibility.Visible : Visibility.Collapsed; Middle.Visibility = on ? Visibility.Collapsed : Visibility.Visible;
         GearIcon.Glyph = on ? "\uE72B" : "\uE713"; Kinds.IsHitTestVisible = Query.IsEnabled = Eye.IsEnabled = !on; Kinds.Opacity = Field.Opacity = on ? 0.4 : 1; Query.Opacity = on ? 0 : 1; Foot.Text = Hint();
         if (on) BuildOptions(); else Query.Focus(FocusState.Programmatic);
@@ -709,8 +709,7 @@ public sealed partial class MainWindow : Window
         Button B(string text, Action a) { var b = new Button { Content = text, MinWidth = 104, VerticalAlignment = VerticalAlignment.Top }; b.Click += (_, _) => a(); return b; }
         ToggleSwitch Sw(bool v, Action<bool> a) { var t = new ToggleSwitch { IsOn = v, OnContent = "Да", OffContent = "Нет", MinWidth = 0 }; t.Toggled += (_, _) => a(t.IsOn); return t; }
 
-        Line("Горячая клавиша", _set.GetValueOrDefault("hotkey.ok") == "0" ? "Это сочетание занято другой программой, выберите другое" : "Открывает и закрывает историю", B(_catchKey == "hotkey" ? "Нажмите сочетание…" : HotkeyName(_set.GetValueOrDefault("hotkey") is { Length: > 0 } h ? h : "6,68"), () => { _catchKey = "hotkey"; BuildOptions(); }));
-        Line("Длинный снимок с прокруткой", _set.GetValueOrDefault("hotkey.shot.ok") == "0" ? "Это сочетание занято другой программой, выберите другое" : "Выберите окно или область и прокрутите в любую сторону: получится одна картинка", B(_catchKey == "hotkey.shot" ? "Нажмите сочетание…" : HotkeyName(_set.GetValueOrDefault("hotkey.shot") is { Length: > 0 } sk ? sk : "3,44"), () => { _catchKey = "hotkey.shot"; BuildOptions(); }));
+        Line("Горячая клавиша", _set.GetValueOrDefault("hotkey.ok") == "0" ? "Это сочетание занято другой программой, выберите другое" : "Открывает и закрывает историю", B(_catchKey ? "Нажмите сочетание…" : HotkeyName(_set.GetValueOrDefault("hotkey") is { Length: > 0 } h ? h : "6,68"), () => { _catchKey = true; BuildOptions(); }));
         using (var k = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Run")) Line("Запускать вместе с Windows", "", Sw(k?.GetValue("FastClip") is not null, v => Send("autostart", v ? "1" : "0")));
         Line("Приостановить запись", "Новые копии не будут сохраняться", Sw(_set.GetValueOrDefault("paused") == "1", v => Send("paused", v ? "1" : "0")));
         string muted = _set.GetValueOrDefault("muted") ?? "";
@@ -725,17 +724,17 @@ public sealed partial class MainWindow : Window
     static string HotkeyName(string v)
     {
         var p = v.Split(','); if (p.Length != 2 || !int.TryParse(p[0], out int m) || !int.TryParse(p[1], out int k) || k == 0) return "Не задана";
-        string key = k is >= 0x30 and <= 0x5A ? ((char)k).ToString() : k is >= 0x70 and <= 0x87 ? "F" + (k - 0x6F) : k == 44 ? "PrtSc" : ((VirtualKey)k).ToString();
+        string key = k is >= 0x30 and <= 0x5A ? ((char)k).ToString() : k is >= 0x70 and <= 0x87 ? "F" + (k - 0x6F) : ((VirtualKey)k).ToString();
         return ((m & 2) != 0 ? "Ctrl+" : "") + ((m & 1) != 0 ? "Alt+" : "") + ((m & 8) != 0 ? "Win+" : "") + ((m & 4) != 0 ? "Shift+" : "") + key;
     }
 
     void CatchHotkey(int vk, bool ctrl, bool shift, bool alt, bool win)
     {
         if (vk is 0x10 or 0x11 or 0x12 or 0x5B or 0x5C or >= 0xA0 and <= 0xA5) return;
-        if (vk == 0x1B) { _catchKey = null; BuildOptions(); return; }
+        if (vk == 0x1B) { _catchKey = false; BuildOptions(); return; }
         int m = (alt ? 1 : 0) | (ctrl ? 2 : 0) | (shift ? 4 : 0) | (win ? 8 : 0);
         if ((m & ~4) == 0 && vk is < 0x70 or > 0x87) { Note("Добавьте Ctrl, Alt или Win"); return; }
-        string key = _catchKey ?? "hotkey"; _catchKey = null; Send(key, $"{m},{vk}");
+        _catchKey = false; Send("hotkey", $"{m},{vk}");
     }
 
     // ---------- снимки для проверки: окно остаётся невидимым ----------
