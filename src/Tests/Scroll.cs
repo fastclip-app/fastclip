@@ -32,6 +32,20 @@ static class Scroll {
       var first = Site(up ? y : top); bool head = true, side = true; for (int r = 0; r < T; r++) for (int x = 0; x < w - R; x++) head &= At(o, x, r) == first[r * w + x]; for (int r = T; r < h - B; r++) for (int x = 0; x < L; x++) { bool e = At(o, x, r) == first[r * w + x]; if (side && !e) Console.WriteLine($"       панель с точки {x},{r}"); side &= e; } Ok(head, n + ": шапка сверху"); Ok(side, n + ": панель один раз, у верхнего края");
       bool tail = true; for (int r = h - B; r < h; r++) for (int x = L; x < w - R; x++) tail &= At(o, x, o.Height - h + r) == first[r * w + x]; Ok(tail, n + ": низ снизу"); }
 
+    // окошко браузера поверх шапки, панели и содержимого, мелкие шаги, полоса прокрутки поперёк движения
+    foreach (bool side in new[] { false, true }) {
+      const int T = 60, L = 190, R = 15, w = 1200, h = 800, pw = 320, ph = 180; var pg = new Page(3000, 3000, 31); int cw = w - L - R, ch = h - T - R, at = 0;
+      uint[] Site(int s) { var f = new uint[w * h]; int x = side ? s : 0, y = side ? 0 : s; for (int r = 0; r < ch; r++) pg.Px.AsSpan((y + r) * pg.W + x, cw).CopyTo(f.AsSpan((T + r) * w + L)); Box(f, w, 0, 0, w, T, 0xFF3050A0, 3); Box(f, w, 0, T, L, h - T, 0xFFE8E8F0, 4);
+        Box(f, w, 0, h - R, w, R, 0xFF2C2C2C); Box(f, w, 20 + x / 4, h - R + 3, 400, R - 6, 0xFF9F9F9F); Box(f, w, w - R, 0, R, h, 0xFF2C2C2C); Box(f, w, w - R + 3, 20 + y / 4, R - 6, 200, 0xFF9F9F9F);
+        Box(f, w, 4, 28, pw, ph, 0xFF202020); Box(f, w, 20, 40, 200, 30, 0xFF202020, 5); Box(f, w, 20, 100, 288, 1, 0xFF909090); Box(f, w, 20, 131, 288, 1, 0xFF909090); Box(f, w, 150, 160, 150, 30, 0xFFA0C0FF, 9); Box(f, w, w - 100, h - 120, 56, 56, 0xFF20A060, 7); return f; }
+      var s = new Stitcher(w, h); foreach (int d in new[] { 0, 22, 70, 23, 44, 36, 47, 36, 21, 35, 57, 80, 30, 56, 40, 41, 120, 200, 18, 15 }) { at += d; s.Add(Site(at)); }
+      var o = s.Finish(); string n = side ? "окошко, вбок" : "окошко, вниз"; var first = Site(0);
+      Ok(o.Width == w - R + (side ? at : 0) && o.Height == h - R + (side ? 0 : at), $"{n}: полос прокрутки нет, {o.Width}×{o.Height}");
+      int bad = 0; for (int r = 0; r < 28 + ph; r++) for (int x = 0; x < 4 + pw; x++) if (At(o, x, r) != first[r * w + x]) bad++; Ok(bad == 0, n + ": окошко целое, лишних точек " + bad);
+      long rest = side ? Diff(o, 4 + pw, T, pg, 4 + pw - L, 0, at + cw - 101 - (4 + pw - L), ch) : Diff(o, L, 28 + ph, pg, 0, 28 + ph - T, cw - 101, at + h - R - 28 - ph); Ok(rest == 0, n + ": дальше чисто, лишних точек " + rest);
+      if (side) { bad = 0; for (int r = 0; r < T; r++) for (int x = w - R; x < o.Width - 40; x++) if (At(o, x, r) != 0xFF3050A0 && bad++ == 0) Console.WriteLine($"       шапка с точки {x},{r} из {o.Width}"); Ok(bad == 0, n + ": шапка тянется своим фоном, лишних точек " + bad); }
+      long btn = side ? Diff(o, L + at + cw - 101, T, pg, at + cw - 101, 0, 101, ch) : Diff(o, L + cw - 101, T, pg, cw - 101, 0, 101, at + ch); Ok(btn is > 0 and <= 56 * 56, n + ": кнопка одна, точек " + btn); }
+
     // карта: любые направления, по диагонали, с возвратами
     { var map = new Page(4000, 4000, 9); const int w = 700, h = 500; var s = new Stitcher(w, h); var r = new Random(4); int x = 1500, y = 1500, x0 = x, y0 = y, x1 = x, y1 = y; var seen = new List<(int, int)>(); bool lost = false;
       for (int i = 0; i < 70; i++) { lost |= s.Add(Shot(map, x, y, w, h)) == Stitcher.Step.Lost; seen.Add((x, y)); x0 = Math.Min(x0, x); x1 = Math.Max(x1, x); y0 = Math.Min(y0, y); y1 = Math.Max(y1, y); x = Math.Clamp(x + r.Next(-300, 330), 0, 3300); y = Math.Clamp(y + r.Next(-220, 200), 0, 3500); }

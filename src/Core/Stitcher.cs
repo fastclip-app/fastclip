@@ -22,11 +22,12 @@ public sealed class Stitcher(int w, int h)
     }
     sealed class Frame(uint[] px, Dictionary<uint, int> marks) { public readonly uint[] Px = px; public readonly Dictionary<uint, int> Marks = marks; }
 
-    Frame? _last; uint[]? _calm;
+    Frame? _last, _first; uint[]? _calm;
     int _x, _y, _minX, _minY, _maxX, _maxY; // где левый верхний угол кадра на общем полотне
     bool _moved, _goneV, _goneH;
     Ins _v, _h, _hardV, _hardH;              // неподвижные края при движении по вертикали и по горизонтали: с запасом и наверняка
     readonly Count[] _colsV = new Count[w], _rowsH = new Count[h]; // итоги всех сдвигов: чем дальше, тем точнее видно, что стоит сбоку
+    bool[] _firm = [];                       // те же клетки по одному сдвигу, до выравнивания в прямоугольники
     byte[] _still = [];                      // клетки кадра с неподвижным поверх содержимого: 2 — само, 1 — запас вокруг
     readonly Canvas _body = new(), _spare = new(), _under = new(), _top = new(), _bottom = new(), _left = new(), _right = new();
     readonly Dictionary<uint, (int x, int y)> _map = []; // метки всего снимка: по ним находим место, если потерялись
@@ -45,7 +46,7 @@ public sealed class Stitcher(int w, int h)
     {
         if (px.Length != w * h) throw new ArgumentException("Размер кадра");
         Opaque(px);
-        if (_last is null) { _last = new(px, Marks(px)); return Step.First; }
+        if (_last is null) { _first = _last = new(px, Marks(px)); return Step.First; }
         if (px.AsSpan().SequenceEqual(_last.Px)) { _calm = null; return Step.Same; }
         bool calm = _calm is not null && px.AsSpan().SequenceEqual(_calm); // кадр повторился: картинка устоялась
         if (calm && _calmStep != Step.Same) return _calmStep;
@@ -63,10 +64,10 @@ public sealed class Stitcher(int w, int h)
         if (Unmoved(px))
         {
             // Место то же, но что-то изменилось: догрузилась картинка, погасла подсветка. Берём, когда успокоится
-            if (!_moved) _last = f; else if (calm) { Paint(f, overwrite: true); _last = f; }
+            if (!_moved) _first = _last = f; else if (calm) { Paint(f, overwrite: true); _last = f; }
             return _calmStep = Step.Same;
         }
-        if (_moved && Locate(f) is { } p) { Move(f, p.x, p.y, 0, 0, new(default, default, [], [], [], new byte[_still.Length])); return _calmStep = Step.Moved; }
+        if (_moved && Locate(f) is { } p) { Move(f, p.x, p.y, 0, 0, new(default, default, [], [], [], [])); return _calmStep = Step.Moved; }
         return _calmStep = Step.Lost;
     }
     Step _calmStep;
@@ -77,8 +78,9 @@ public sealed class Stitcher(int w, int h)
         if (dx != 0) { _h = Ins.Max(_h, m.Soft); _hardH = Ins.Max(_hardH, m.Hard); _goneH = true; }
         if (dy != 0 && dx == 0) { Sum(_colsV, m.Cols); int l = Side(_colsV, false, true, m.Cells), r = Side(_colsV, true, true, m.Cells); _v = _v with { L = l, R = r }; _hardV = _hardV with { L = l, R = r }; }
         if (dx != 0 && dy == 0) { Sum(_rowsH, m.Rows); int t = Side(_rowsH, false, false, m.Cells), b = Side(_rowsH, true, false, m.Cells); _h = _h with { T = t, B = b }; _hardH = _hardH with { T = t, B = b }; }
-        if (!_moved) { _moved = true; _still = m.Still; Paint(_last!, false); Edges(_last!, true, true, true, true); }
-        _x = x; _y = y; _still = m.Still; _last = f;
+        var still = m.Firm.Length > 0 ? Still(m.Firm, f.Px) : _still; // место нашли по меткам: плашки там же, где были
+        if (!_moved) { _moved = true; _still = still; Paint(_last!, false); Edges(_last!, true, true, true, true); }
+        _x = x; _y = y; _still = still; _last = f; if (m.Firm.Length > 0) _firm = m.Firm;
         Paint(f, false);
         Edges(f, y < _minY, y > _maxY, x < _minX, x > _maxX);
         _minX = Math.Min(_minX, x); _maxX = Math.Max(_maxX, x); _minY = Math.Min(_minY, y); _maxY = Math.Max(_maxY, y);
@@ -155,17 +157,18 @@ public sealed class Stitcher(int w, int h)
     struct Count { public int S, M, N, U; } // на месте · сдвинулось · ни то ни другое · новое, сравнить не с чем
     sealed class Counts(int w, int h) { public readonly Count[] Rows = new Count[h], Cols = new Count[w], Cells = new Count[(w / Cell + 1) * (h / Cell + 1)]; }
 
-    sealed record Shift(Ins Soft, Ins Hard, Count[] Cols, Count[] Rows, Count[] Cells, byte[] Still);
+    sealed record Shift(Ins Soft, Ins Hard, Count[] Cols, Count[] Rows, Count[] Cells, bool[] Firm);
 
     /// <summary>Проверяет сдвиг по точкам и находит неподвижные края. null: сдвиг не подтвердился.</summary>
     Shift? Measure(uint[] was, uint[] now, int dx, int dy)
     {
         // Плотная боковая панель перевесила бы строки, а высокая шапка столбцы, поэтому уточняем по очереди
-        Ins ins = default, hard = default; Counts c = null!; Count[] rows = [], cols = [], cells = [];
+        Ins ins = default, hard = default; Counts c = null!; Count[] rows = [], cols = [], cells = [], whole = [];
         for (int pass = 0; pass < 3; pass++)
         {
             c = Tally(was, now, dx, dy, pass == 1 ? ins with { T = 0, B = 0 } : ins with { L = 0, R = 0 }); // меряем одну ось, другую уже сузили
-            if (pass == (dy == 0 ? 1 : 2)) cells = c.Cells; // без вычета боковых краёв: кнопка у края не должна остаться половинкой
+            if (pass == 0) whole = c.Cells; // без вычета краёв: кнопка у края не должна остаться половинкой
+            if (pass == (dy == 0 ? 1 : 2)) cells = c.Cells;
             if (pass != 1)
             {
                 hard = dx != 0 ? hard with { L = Edge(c.Cols, false, true, true), R = Edge(c.Cols, true, true, true) } : hard with { L = Side(c.Cols, false, true, c.Cells), R = Side(c.Cols, true, true, c.Cells) }; cols = c.Cols;
@@ -184,18 +187,50 @@ public sealed class Stitcher(int w, int h)
         for (int y = ins.T; y < h - ins.B; y++) { m += c.Rows[y].M; n += c.Rows[y].N; s += c.Rows[y].S; }
         if (m < 40 || m < s || m * 10 < (m + n) * 6) return null;
 
-        int gw = w / Cell + 1, gh = h / Cell + 1; var firm = new bool[gw * gh]; var still = new byte[gw * gh];
-        for (int i = 0; i < firm.Length; i++) { ref var k = ref cells[i]; firm[i] = k.S >= 6 && k.S * 2 > k.M + k.U; }
-        for (int y = 0; y < gh; y++) for (int x = 0; x < gw; x++) if (firm[y * gw + x])
-            for (int v = Math.Max(0, y - 1); v <= Math.Min(gh - 1, y + 1); v++) for (int u = Math.Max(0, x - 1); u <= Math.Min(gw - 1, x + 1); u++) still[v * gw + u] = (byte)(firm[v * gw + u] ? 2 : 1);
-        Boxes(still, gw, gh);
-        return new(Ins.Max(ins, hard), hard, cols, rows, cells, still);
+        static bool Firm(in Count k) => k.S >= 6 && k.S * 2 > k.M + k.U;
+        // У ровной плашки границ внутри нет. Её выдаёт другое: точка прежняя, хотя при таком сдвиге на её месте было бы иное содержимое
+        int gw = w / Cell + 1, gh = h / Cell + 1; var sharp = new bool[cells.Length]; for (int i = 0; i < sharp.Length; i++) sharp[i] = Firm(cells[i]) || Firm(whole[i]);
+        bool Near(int cx, int cy) { if (_still.Length > 0 && _still[cy * gw + cx] != 0) return true; for (int y = Math.Max(0, cy - 1); y <= Math.Min(gh - 1, cy + 1); y++) for (int x = Math.Max(0, cx - 1); x <= Math.Min(gw - 1, cx + 1); x++) if (sharp[y * gw + x]) return true; return false; }
+        var firm = (bool[])sharp.Clone();
+        Parallel.For(0, firm.Length, i =>
+        {
+            if (firm[i]) return; int odd = 0, all = 0;
+            for (int y = i / gw * Cell + 2; y < Math.Min(h, (i / gw + 1) * Cell); y += 4) for (int x = i % gw * Cell + 2; x < Math.Min(w, (i % gw + 1) * Cell); x += 4)
+            {
+                uint c = now[y * w + x]; int fx = x + dx, fy = y + dy; all++;
+                if (was[y * w + x] != c) return;
+                if (fx >= ins.L && fx < w - ins.R && fy >= ins.T && fy < h - ins.B && was[fy * w + fx] != c && !Near(fx / Cell, fy / Cell)) odd++; // плашка сама не едет, её места в прогнозе не в счёт
+            }
+            firm[i] = all > 0 && (odd * 4 >= all * 3 || _firm.Length > 0 && _firm[i] && cells[i].M <= cells[i].S); // однажды найденная плашка остаётся ею, пока клетка не изменится
+        });
+        return new(Ins.Max(ins, hard), hard, cols, rows, cells, firm);
+    }
+
+    /// <summary>Клетки кадра, где поверх содержимого лежит неподвижное. Шапка и панель не в счёт: они заняли бы полкадра.</summary>
+    byte[] Still(bool[] firm, uint[] px)
+    {
+        int gw = w / Cell + 1, gh = h / Cell + 1; var still = new byte[gw * gh]; var sure = Ins.Max(_hardV, _hardH);
+        // только клетки целиком вне краёв: иначе плашка слипнется с шапкой в одно большое пятно
+        int l0 = (sure.L + Cell - 1) / Cell, t0 = (sure.T + Cell - 1) / Cell, r0 = sure.R == 0 ? gw - 1 : (w - sure.R) / Cell - 1, b0 = sure.B == 0 ? gh - 1 : (h - sure.B) / Cell - 1;
+        bool On(int x, int y) => firm[y * gw + x] && x >= l0 && x <= r0 && y >= t0 && y <= b0;
+        for (int y = 0; y < gh; y++) for (int x = 0; x < gw; x++) if (On(x, y))
+            for (int v = Math.Max(0, y - 1); v <= Math.Min(gh - 1, y + 1); v++) for (int u = Math.Max(0, x - 1); u <= Math.Min(gw - 1, x + 1); u++) still[v * gw + u] = (byte)(On(u, v) ? 2 : 1);
+        var flat = new uint[gw * gh]; // цвет ровной клетки, 0 — клетка с рисунком
+        Parallel.For(0, flat.Length, i =>
+        {
+            int x0 = i % gw * Cell, y0 = i / gw * Cell; if (x0 >= w || y0 >= h) return; uint c = px[y0 * w + x0];
+            for (int y = y0; y < Math.Min(h, y0 + Cell); y += 3) if (px.AsSpan(y * w + x0, Math.Min(Cell, w - x0)).ContainsAnyExcept(c)) return;
+            flat[i] = c;
+        });
+        Boxes(still, flat, gw, gh, l0, t0, r0, b0);
+        return still;
     }
 
     /// <summary>Плавающие кнопки и плашки прямоугольные, а внутри бывают ровными: закрываем их целиком.</summary>
-    static void Boxes(byte[] all, int gw, int gh)
+    static void Boxes(byte[] all, uint[] flat, int gw, int gh, int l0, int t0, int r0, int b0)
     {
-        var still = Array.ConvertAll(all, a => a != 0); var seen = new bool[still.Length]; var q = new Stack<int>();
+        static uint Most(IEnumerable<uint> c) => c.Where(a => a != 0).GroupBy(a => a).MaxBy(g => g.Count())?.Key ?? 0;
+        var page = flat.Where(a => a != 0).GroupBy(a => a).Where(g => g.Count() * 12 > flat.Length).Select(g => g.Key).ToHashSet(); var still = Array.ConvertAll(all, a => a != 0); var seen = new bool[still.Length]; var q = new Stack<int>();
         for (int i = 0; i < still.Length; i++)
         {
             if (!still[i] || seen[i]) continue;
@@ -208,10 +243,21 @@ public sealed class Stitcher(int w, int h)
                 if (y > 0 && still[c - gw] && !seen[c - gw]) { seen[c - gw] = true; q.Push(c - gw); }
                 if (y < gh - 1 && still[c + gw] && !seen[c + gw]) { seen[c + gw] = true; q.Push(c + gw); }
             }
+            // ровное поле плашки движением себя не выдаёт: тянем прямоугольник, пока рядом тот же цвет и это не фон страницы
+            int cl = l + 1, ct = t + 1, cr = r - 1, cb = b - 1;
+            uint own = cr < cl || cb < ct ? 0 : Most(Enumerable.Range(t, b - t + 1).SelectMany(y => Enumerable.Range(y * gw + l, r - l + 1)).Select(c => page.Contains(flat[c]) ? 0 : flat[c]));
+            if (own != 0)
+            {
+                bool Row(int y) { int n = 0; for (int x = cl; x <= cr; x++) if (flat[y * gw + x] == own) n++; return n * 5 >= (cr - cl + 1) * 3; }
+                bool Col(int x) { int n = 0; for (int y = ct; y <= cb; y++) if (flat[y * gw + x] == own) n++; return n * 5 >= (cb - ct + 1) * 3; }
+                while (ct > t0 && Row(ct - 1)) ct--; while (cb < b0 && Row(cb + 1)) cb++; while (cl > l0 && Col(cl - 1)) cl--; while (cr < r0 && Col(cr + 1)) cr++;
+                if ((cr - cl + 3) * (cb - ct + 3) * 5 <= gw * gh) { l = Math.Min(l, cl - 1); t = Math.Min(t, ct - 1); r = Math.Max(r, cr + 1); b = Math.Max(b, cb + 1); }
+            }
             if ((r - l + 1) * (b - t + 1) * 5 > gw * gh) continue; // слишком большое, чтобы быть кнопкой
-            // запас нужен круглым кнопкам: край у них почти без границ
+            // запас нужен круглым кнопкам: край у них почти без границ. Где плашка уходит под шапку или панель, края у неё нет
+            int il = l < l0 ? -1 : l, it = t < t0 ? -1 : t, ir = r > r0 ? gw : r, ib = b > b0 ? gh : b;
             for (int y = Math.Max(0, t - 1); y <= Math.Min(gh - 1, b + 1); y++) for (int x = Math.Max(0, l - 1); x <= Math.Min(gw - 1, r + 1); x++)
-                all[y * gw + x] = Math.Max(all[y * gw + x], (byte)(x > l && x < r && y > t && y < b ? 2 : 1));
+                all[y * gw + x] = Math.Max(all[y * gw + x], (byte)(x > il && x < ir && y > it && y < ib ? 2 : 1));
         }
     }
 
@@ -339,7 +385,14 @@ public sealed class Stitcher(int w, int h)
         var sure = Ins.Max(_hardV, _hardH);
         for (int y = sure.T; y < h - sure.B; y++)
         {
-            void Ring(int x0, int x1) { if (x0 < x1) _spare.Put(_x + x0, _y + y, f.Px.AsSpan(y * w + x0, x1 - x0), false); }
+            void Ring(int x, int x1)
+            {
+                while (x < x1)
+                {
+                    int e = Math.Min((x / Cell + 1) * Cell, x1); byte still = _still[y / Cell * gw + x / Cell];
+                    (still == 0 ? _spare : _under).Put(_x + x, _y + y, f.Px.AsSpan(y * w + x, e - x), still == 2); x = e;
+                }
+            }
             if (y < ins.T || y >= h - ins.B) Ring(sure.L, w - sure.R); else { Ring(sure.L, ins.L); Ring(w - ins.R, w - sure.R); }
         }
         foreach (var (key, at) in f.Marks)
@@ -374,10 +427,14 @@ public sealed class Stitcher(int w, int h)
             return y;
         }
         // едущая полоса идёт между боковыми, стоящая занимает всю ширину кадра
-        Strip(_top, rt ? i.L : 0, 0, rt ? w - i.L - i.R : w, i.T, _x + (rt ? i.L : 0), 0, rt, top);
-        Strip(_bottom, rb ? i.L : 0, h - i.B, rb ? w - i.L - i.R : w, i.B, _x + (rb ? i.L : 0), -i.B, rb, bottom);
+        int far = _goneH && !rr ? i.R : 0; // при прокрутке вбок правый край уезжает к концу снимка вместе со своими углами
+        bool Lane(int x) { int n = 0; for (int y = 0; y < h; y++) if (f.Px[y * w + x] == f.Px[y * w + w - 1]) n++; return n * 100 >= h * 95; }
+        while (far is > 0 and < 40 && Lane(w - far - 1)) far++; // ползунок уже своей дорожки
+        Strip(_top, rt ? i.L : 0, 0, rt ? w - i.L - i.R : w - far, i.T, _x + (rt ? i.L : 0), 0, rt, top);
+        Strip(_bottom, rb ? i.L : 0, h - i.B, rb ? w - i.L - i.R : w - far, i.B, _x + (rb ? i.L : 0), -i.B, rb, bottom);
         Strip(_left, 0, i.T, i.L, Tail(0, i.L, rl) - i.T, 0, _y + i.T, rl, left || !rl && top); // стоящая панель остаётся у верхнего края снимка
-        Strip(_right, w - i.R, i.T, i.R, Tail(w - i.R, i.R, rr) - i.T, -i.R, _y + i.T, rr, right || !rr && top);
+        int from = far > 0 && !rt ? 0 : i.T, to = far > 0 && !rb ? h : Tail(w - i.R, i.R, rr);
+        Strip(_right, w - i.R, from, i.R, to - from, -i.R, _y + from, rr, right || !rr && top);
     }
 
     // ---------- итог ----------
@@ -392,11 +449,32 @@ public sealed class Stitcher(int w, int h)
         bool SameCol(int x) { int n = 0; for (int y = i.T; y < h - i.B; y++) if (px[y * w + x] == px[y * w + w - 1]) n++; return n * 100 >= (h - i.T - i.B) * 95; }
         bool SameRow(int y) { int n = 0; for (int x = i.L; x < w - i.R; x++) if (px[y * w + x] == px[(h - 1) * w + x]) n++; return n * 100 >= (w - i.L - i.R) * 95; }
         static int Track(int cut, Func<int, bool> same) { int e = cut; while (e is > 0 and < 40 && same(e)) e++; return e < 40 ? e : cut; }
+        // Полоса поперёк движения стоит на месте. От строки состояния её отличает пустота: вдоль неё только концы ползунка и стрелки
+        int Idle(int len, Func<int, int, uint> at)
+        {
+            uint track = at(0, 0); int e = 0; bool thumb = false;
+            for (; e <= 28 && at(e, 0) == track; e++) { int n = 0; for (int k = 1; k < len; k++) if (at(e, k) != at(e, k - 1)) n++; if (n > 14) break; thumb |= n > 0; }
+            return thumb && e is >= 8 and <= 28 ? e : 0;
+        }
+        if (cutR == 0 && _goneH && _hardH.R > 0) cutR = Idle(h, (a, k) => px[k * w + w - 1 - a]);
+        if (cutB == 0 && _goneV && _hardV.B > 0) cutB = Idle(w, (a, k) => px[(h - 1 - a) * w + k]);
         cutR = Track(cutR, k => SameCol(w - k - 1)); cutB = Track(cutB, k => SameRow(h - k - 1));
         int ow = Width - cutR, oh = Height - cutB, y1 = _maxY + h;
-        uint back = _body.Common(), side = _left.Common(); if (side == 0) side = back;
+        uint back = _body.Common();
         var o = new byte[checked((long)ow * oh * 4)];
-        var ride = Riding;
+        var ride = Riding; var sure = Ins.Max(_hardV, _hardH);
+        // Шапка и панель тянутся дальше своим фоном: у каждой строки и у каждого столбца он свой
+        var sides = Enumerable.Range(0, i.L).Select(x => ride.l ? 0 : _left.Common(x, x + 1, _minY - h, _maxY + 2 * h)).ToArray();
+        var tops = Enumerable.Range(0, i.T).Select(y => ride.t ? 0 : _top.Common(_minX - w, _maxX + 2 * w, y, y + 1)).ToArray();
+        var ends = Enumerable.Range(-i.B, i.B).Select(y => ride.b ? 0 : _bottom.Common(_minX - w, _maxX + 2 * w, y, y + 1)).ToArray();
+        // Место, которое всё время было закрыто плашкой или кнопкой, берём целиком из одного кадра: иначе она размажется
+        void Whole(Frame f, int fx, int fy, int y, Span<uint> row)
+        {
+            // у крайнего кадра шапка и так на своём месте, у остальных её брать нельзя
+            bool lead = fx == _minX && fy == _minY && (f == _first || (fx, fy) != (0, 0)), end = fx == _maxX && fy == _maxY && (f == _first || (fx, fy) != (0, 0));
+            int v = y - fy; if (v < (lead ? 0 : sure.T) || v >= h - (end ? 0 : Math.Max(sure.B, cutB))) return;
+            for (int x = lead ? 0 : sure.L; x < w - (end ? 0 : Math.Max(sure.R, cutR)); x++) { int to = fx + x - _minX; if (to < row.Length && row[to] == 0) row[to] = f.Px[v * w + x]; }
+        }
         Parallel.For(0, oh, r =>
         {
             int y = _minY + r; var row = MemoryMarshal.Cast<byte, uint>(o.AsSpan((int)((long)r * ow * 4), ow * 4));
@@ -409,8 +487,10 @@ public sealed class Stitcher(int w, int h)
                 if (cutR < i.R && ride.r == rides) _right.Fill(-i.R, y, row[(Width - i.R)..]);
                 if (!rides) _body.Fill(_minX, y, row);
             }
-            _spare.Fill(_minX, y, row); _under.Fill(_minX, y, row);
-            row[..Math.Min(i.L, ow)].Replace(0u, side); row.Replace(0u, back);
+            _spare.Fill(_minX, y, row); Whole(_first!, 0, 0, y, row); Whole(_last, _x, _y, y, row); _under.Fill(_minX, y, row);
+            for (int x = 0; x < Math.Min(i.L, ow); x++) if (row[x] == 0) row[x] = sides[x];
+            if (r < i.T) row.Replace(0u, tops[r]); else if (y1 - y <= i.B) row.Replace(0u, ends[y - y1 + i.B]);
+            row.Replace(0u, back);
         });
         return new(ow, oh, o, false);
     }
@@ -459,6 +539,15 @@ public sealed class Stitcher(int w, int h)
         }
 
         /// <summary>Самый частый цвет: им заполняются места, которых не показал ни один кадр.</summary>
+        public uint Common(int x0, int x1, int y0, int y1)
+        {
+            var n = new Dictionary<uint, int>();
+            for (int ty = y0 >> Bits; ty <= y1 - 1 >> Bits; ty++) for (int tx = x0 >> Bits; tx <= x1 - 1 >> Bits; tx++) if (_tiles.TryGetValue((tx, ty), out var t))
+                for (int y = Math.Max(y0, ty << Bits); y < Math.Min(y1, ty + 1 << Bits); y++) for (int x = Math.Max(x0, tx << Bits); x < Math.Min(x1, tx + 1 << Bits); x++)
+                    if (t[(y & Size - 1) << Bits | x & Size - 1] is var c and not 0) CollectionsMarshal.GetValueRefOrAddDefault(n, c, out _)++;
+            return n.Count == 0 ? 0 : n.MaxBy(k => k.Value).Key;
+        }
+
         public uint Common()
         {
             var n = new Dictionary<uint, int>();

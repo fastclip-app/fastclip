@@ -37,6 +37,7 @@ static unsafe partial class LongShot
     [LibraryImport(U)] private static partial int SetCursorPos(int x, int y);
     [LibraryImport(U)] private static partial void mouse_event(uint f, int x, int y, int d, nuint e);
     [LibraryImport(U)] private static partial void keybd_event(byte vk, byte scan, uint f, nuint e);
+    [LibraryImport(U)] private static partial int GetLastInputInfo(uint* i);
     [LibraryImport(U)] private static partial int EnumWindows(delegate* unmanaged<nint, nint, int> f, nint l);
     [LibraryImport(U)] private static partial int EnumChildWindows(nint h, delegate* unmanaged<nint, nint, int> f, nint l);
     [LibraryImport(U)] private static partial int IsWindowVisible(nint h);
@@ -60,7 +61,7 @@ static unsafe partial class LongShot
         string? Opt(string n) { int i = Array.IndexOf(args, n); return i >= 0 && i + 1 < args.Length ? args[i + 1] : null; }
         nint other = FindWindowW(Cls, null); if (other != 0) { PostMessageW(other, WM_DONE, 0, 0); return 0; } // та же клавиша ещё раз: готово
         if (FindWindowW(PickCls, null) != 0) return 0;
-        Log.File = Path.Combine(Paths.Data(args), "fastclip.log"); _out = Opt("--out") ?? ""; if (args.Contains("--visible")) _hide = 0;
+        Log.File = Path.Combine(Paths.Data(args), "fastclip.log"); _out = Opt("--out") ?? ""; if (args.Contains("--visible")) _hide = 0; if (args.Contains("--frames") && _out.Length > 0) _seen = [];
         try
         {
             var r = Opt("--rect") is { } s && s.Split(',').Select(int.Parse).ToArray() is [var x, var y, var w, var h] ? new RECT { L = x, T = y, R = x + w, B = y + h } : Pick();
@@ -95,7 +96,7 @@ static unsafe partial class LongShot
 
     // ---------- выбор ----------
 
-    static readonly List<(RECT r, List<RECT> kids)> Wins = [];
+    static readonly List<(RECT r, List<RECT> kids, nint h)> Wins = [];
     static RECT _hot, _screen; static POINT _down; static bool _drag, _press, _picked; static Bitmap _bright = null!, _dim = null!, _back = null!;
 
     static bool Has(RECT r, POINT p) => p.X >= r.L && p.X < r.R && p.Y >= r.T && p.Y < r.B;
@@ -107,7 +108,7 @@ static unsafe partial class LongShot
         if (IsWindowVisible(h) == 0 || IsIconic(h) || cloaked != 0 || ClassName(h) is "Progman" or "WorkerW") return 1;
         if (DwmGetWindowAttribute(h, 9 /* рамка без тени */, &r, sizeof(RECT)) != 0) GetWindowRect(h, out r);
         r = Cut(r, _screen); if (r.R - r.L < 60 || r.B - r.T < 60) return 1;
-        Wins.Add((r, [])); EnumChildWindows(h, &OnChild, 0); return 1;
+        Wins.Add((r, [], h)); EnumChildWindows(h, &OnChild, 0); return 1;
     }
     [UnmanagedCallersOnly] static int OnChild(nint h, nint l)
     {
@@ -119,7 +120,7 @@ static unsafe partial class LongShot
     /// <summary>Окно под указателем, а в нём самая мелкая часть: у браузера сама страница, у проводника список файлов.</summary>
     static RECT Under(POINT p)
     {
-        foreach (var (r, kids) in Wins) if (Has(r, p)) { var best = r; foreach (var k in kids) if (Has(k, p) && (long)(k.R - k.L) * (k.B - k.T) < (long)(best.R - best.L) * (best.B - best.T)) best = k; return best; }
+        foreach (var (r, kids, _) in Wins) if (Has(r, p)) { var best = r; foreach (var k in kids) if (Has(k, p) && (long)(k.R - k.L) * (k.B - k.T) < (long)(best.R - best.L) * (best.B - best.T)) best = k; return best; }
         return _screen;
     }
 
@@ -133,7 +134,9 @@ static unsafe partial class LongShot
         Class(PickCls, &PickProc); nint win = CreateWindowExW(8 | 0x80, PickCls, "Длинный снимок", 0x80000000, x, y, w, h, 0, 0, 0, 0);
         ShowWindow(win, 5); SetForegroundWindow(win);
         while (!_picked && GetMessageW(out var m, 0, 0, 0) > 0) DispatchMessageW(m);
-        DestroyWindow(win); SetForegroundWindow(front); DwmFlush(); DwmFlush(); Thread.Sleep(60); // окно выбора не должно попасть в первый кадр
+        // Вперёд выходит выбранное окно, а не прежнее: пока впереди программа администратора, Windows отбрасывает прокрутку даже для чужих окон.
+        if (_hot.R > _hot.L) { var mid = new POINT { X = (_hot.L + _hot.R) / 2, Y = (_hot.T + _hot.B) / 2 }; foreach (var (r, _, own) in Wins) if (Has(r, mid)) { front = own; break; } }
+        SetForegroundWindow(front); DestroyWindow(win); DwmFlush(); DwmFlush(); Thread.Sleep(60); // окно выбора не должно попасть в первый кадр
         return _hot;
     }
 
@@ -196,12 +199,13 @@ static unsafe partial class LongShot
         Frame();
         while (_finish == 0 && !_s.Full) { if (_auto != 0) { Auto(_auto); if (auto) _finish = 1; } else if (!Frame()) Thread.Sleep(5); }
         if (_finish == 2) return;
+        if (_seen is { } seen) { using var z = new System.IO.Compression.DeflateStream(File.Create(_out + ".frames"), System.IO.Compression.CompressionLevel.Fastest); z.Write(MemoryMarshal.AsBytes<int>(new[] { w, h })); foreach (var f in seen) z.Write(MemoryMarshal.AsBytes<uint>(f)); }
         Say("Собираю снимок…"); var p = _s.Finish(); _s = null!;
         if (_out.Length > 0) File.WriteAllBytes(_out, Wic.Encode(p, false));
         _result = p;
     }
 
-    static bool _again; static Stitcher.Step _step;
+    static bool _again; static Stitcher.Step _step; static List<uint[]>? _seen; // --frames: кадры для разбора ошибок склейки
     /// <summary>Снимает область. false: на экране ничего не изменилось.</summary>
     static bool Frame()
     {
@@ -209,7 +213,7 @@ static unsafe partial class LongShot
         bool same = px.SequenceEqual(_shown);
         if (same && !_again) { Tell(); return false; }
         _again = !same; if (!same) _shown = px.ToArray(); // повтор кадра говорит склейке, что картинка устоялась
-        _step = _s.Add(_shown); Tell(); return !same;
+        _seen?.Add(_shown); _step = _s.Add(_shown); Tell(); return !same;
     }
 
     static void Tell()
@@ -238,8 +242,12 @@ static unsafe partial class LongShot
         Frame();
     }
 
+    /// <summary>Время последнего ввода. Если после прокрутки оно прежнее, Windows её отбросила: впереди программа, запущенная от администратора. Ошибки при этом нет.</summary>
+    static uint LastInput() { uint* i = stackalloc uint[2]; i[0] = 8; GetLastInputInfo(i); return i[1]; }
+
     static void Auto(int dir)
     {
+        uint before = LastInput();
         var c = new POINT { X = (_region.L + _region.R) / 2, Y = (_region.T + _region.B) / 2 }; SetCursorPos(c.X, c.Y); Thread.Sleep(60); Settle();
         int ticks = 1, idle = 0, lost = 0; bool shift = false, went = false;
         while (_auto == dir && _finish == 0 && !_s.Full)
@@ -251,6 +259,7 @@ static unsafe partial class LongShot
             idle = lost = 0; went = true; int view = dir > 2 ? _s.View.w : _s.View.h;
             ticks = Math.Clamp((int)(view * 0.55 * ticks / d), 1, Math.Min(12, ticks * 3));
         }
+        if (!went && LastInput() == before) Say("Прокрутите сами: окно администратора");
         if (_auto == dir) _auto = 0; PostMessageW(_panel, WM_REDRAW, 0, 0);
     }
 
