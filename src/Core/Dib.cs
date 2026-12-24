@@ -1,4 +1,5 @@
 using System.Buffers.Binary;
+using System.Numerics;
 using System.Runtime.InteropServices;
 
 namespace FastClip;
@@ -77,16 +78,14 @@ public static class Dib
     /// <summary>Есть ли настоящая прозрачность. В CF_DIB четвёртый байт часто мусор, при альфе цвета умножены на неё.</summary>
     static bool NormalizeAlpha(byte[] o, bool explicitMask)
     {
-        bool all0 = true, all255 = true, over = false;
+        var (all0, all255) = AlphaRange(o);
+        if (all0 || all255) return false;
+        if (explicitMask) return true;         // CF_DIBV5 с маской: прямая альфа
         for (int i = 0; i < o.Length; i += 4)
         {
             byte a = o[i + 3];
-            all0 &= a == 0; all255 &= a == 255;
-            over |= o[i] > a || o[i + 1] > a || o[i + 2] > a;
+            if (o[i] > a || o[i + 1] > a || o[i + 2] > a) return false; // цвет больше альфы: это не альфа
         }
-        if (all0 || all255) return false;
-        if (explicitMask) return true;         // CF_DIBV5 с маской: прямая альфа
-        if (over) return false;                // цвет больше альфы: это не альфа
         for (int i = 0; i < o.Length; i += 4)
         {
             int a = o[i + 3];
@@ -98,7 +97,24 @@ public static class Dib
 
     static void Opaque(byte[] o)
     {
-        foreach (ref uint v in MemoryMarshal.Cast<byte, uint>(o.AsSpan())) v |= 0xFF000000;
+        var u = MemoryMarshal.Cast<byte, uint>(o.AsSpan());
+        var v = MemoryMarshal.Cast<uint, Vector<uint>>(u);
+        var a = new Vector<uint>(0xFF000000);
+        for (int i = 0; i < v.Length; i++) v[i] |= a;
+        for (int i = v.Length * Vector<uint>.Count; i < u.Length; i++) u[i] |= 0xFF000000;
+    }
+
+    /// <summary>Все ли точки полностью прозрачны и все ли непрозрачны.</summary>
+    public static (bool all0, bool all255) AlphaRange(ReadOnlySpan<byte> bgra)
+    {
+        var u = MemoryMarshal.Cast<byte, uint>(bgra);
+        var v = MemoryMarshal.Cast<uint, Vector<uint>>(u);
+        Vector<uint> and = Vector<uint>.AllBitsSet, or = Vector<uint>.Zero;
+        foreach (var x in v) { and &= x; or |= x; }
+        uint a = uint.MaxValue, b = 0;
+        for (int i = 0; i < Vector<uint>.Count; i++) { a &= and[i]; b |= or[i]; }
+        foreach (uint x in u[(v.Length * Vector<uint>.Count)..]) { a &= x; b |= x; }
+        return (b >> 24 == 0, a >> 24 == 255);
     }
 
     /// <summary>CF_DIB 32 бита (или CF_DIBV5 с прямой альфой) для записи в буфер.</summary>

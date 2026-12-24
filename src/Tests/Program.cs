@@ -12,6 +12,7 @@ RawClip Txt(string s, string app = @"C:\x\notepad.exe", string? html = null) { v
 if (args is ["desktop", var fcExe, var deskDir, var deskShots]) return Desktop.Run(fcExe, deskDir, deskShots);
 if (args is ["station", var agentExe]) return Station.Launch(agentExe);
 if (args is ["station-child", var sDir, var sLog]) return Station.Child(sDir, sLog);
+if (args is ["bench-shot", var shotDir]) { Bench.Shot(shotDir); return 0; }
 if (args is ["bench", ..]) { Bench.Run(args); return 0; }
 if (args is ["demo", var demoDir]) {
     using var st = new Store(demoDir); st.Main.Exec("PRAGMA synchronous=OFF"); long now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(); int n = 3000;
@@ -76,6 +77,16 @@ Group("снимок экрана: сначала черновик, потом п
         var again = new RawClip(); again.Formats["CF_DIB"] = Dib.Build(dibPic, false); var (_, isNew, _) = s.Add(Normalizer.Make(again)!, quick: true); Ok(!isNew && ro.Drafts().Count == 0, "повтор снимка не создаёт черновик");
         var gone = new RawClip(); gone.Formats["CF_DIB"] = Dib.Build(Img(1600, 900, false, 2), false); long z = s.Add(Normalizer.Make(gone)!, quick: true).id; s.SetDeleted(z, true); s.Purge(long.MaxValue); foreach (long d in ro.Drafts()) s.FinishDraft(d, ro.Squeeze(d)); Ok(ro.Drafts().Count == 0 && ro.Row(z) is null, "черновик удалённой записи забыт"); }
     Directory.Delete(d3, true);
+});
+Group("картинка из версии 1.0.0 узнаётся по старому хэшу", () => {
+    string d4 = dir + "-old"; var p = Img(1501, 701, false, 1); RawClip R(Pixels x) { var r = new RawClip(); r.Formats["CF_DIB"] = Dib.Build(x, false); return r; } long id;
+    using (var s = new Store(d4)) { id = s.Add(Normalizer.Make(R(p))!).id; using (var u = s.Main.Prep("UPDATE clips SET hash=?2 WHERE id=?1")) u.Bind(1, id).Bind(2, Normalizer.OldImageHash(p)).Done(); s.Main.Run("DELETE FROM settings WHERE key='oldhash'"); }
+    using (var s = new Store(d4)) {
+        var q = new Pixels(p.Width, p.Height, (byte[])p.Bgra.Clone(), false); q.Bgra[^4] ^= 1; var (other, isNew, _) = s.Add(Normalizer.Make(R(q))!, quick: true); Ok(isNew && s.Row(id)!.Color == s.Row(other)!.Color, "похожая картинка — новая запись");
+        var (again, fresh, old) = s.Add(Normalizer.Make(R(p))!, quick: true); Ok(!fresh && old == id && s.Row(again)!.Copies == 2, "та же картинка поднялась"); Ok(!s.Add(Normalizer.Make(R(p))!).isNew && !s.Add(Normalizer.Make(R(q))!).isNew && s.Ids(default).Length == 2, "дальше узнаётся по новому хэшу"); }
+    using (var s = new Store(d4)) Ok(s.Get("oldhash") == id.ToString(), "граница старых записей не сдвигается");
+    foreach (int n in new[] { 1, 3, 8, 9, 31, 64 }) { var b = new byte[n * 4]; Ok(Dib.AlphaRange(b) == (true, false), "альфа 0"); Array.Fill(b, (byte)255); Ok(Dib.AlphaRange(b) == (false, true), "альфа 255"); b[^1] = 7; Ok(Dib.AlphaRange(b) == (false, false), "альфа в последней точке"); }
+    Directory.Delete(d4, true);
 });
 Group("проверка и копия базы во время записи", () => {
     string d2 = dir + "-stress"; int bad = 0, runs = 0; string first = ""; bool stop = false;

@@ -1,5 +1,19 @@
 using System.Diagnostics; using System.Text; using FastClip;
 static class Bench {
+  /// Путь снимка по этапам, медиана в мс: bench-shot <пустая папка на нужном диске>
+  public static void Shot(string dir) {
+    double Med(Action f, int n = 9) { var l = new List<double>(); for (int i = 0; i < n + 3; i++) { var sw = Stopwatch.StartNew(); f(); if (i > 2) l.Add(sw.Elapsed.TotalMilliseconds); } l.Sort(); return l[n / 2]; }
+    var rnd = new Random(1);
+    Pixels Make(int w, int h, bool photo) { var b = new byte[w * h * 4]; for (int y = 0; y < h; y++) for (int x = 0; x < w; x++) { int i = (y * w + x) * 4; bool ink = y % 22 is > 4 and < 17 && x % 9 < 7 && ((x / 9 * 7919 ^ y / 22 * 104729 ^ x % 9 * (y % 22) * 31) & 3) == 0; int v = photo ? (int)(90 + 60 * Math.Sin(x / 170.0) + 50 * Math.Cos(y / 130.0)) + rnd.Next(9) : ink ? 40 + x % 3 * 50 : x < 300 ? 235 : 250; b[i] = (byte)v; b[i + 1] = (byte)(photo ? v + 9 : v); b[i + 2] = (byte)(photo ? v / 2 + 40 : v); b[i + 3] = 255; } return new(w, h, b, false); }
+    using var s = new Store(dir); int mark = 0;
+    foreach (var (name, w, h, photo) in new[] { ("1080p экран", 1920, 1080, false), ("4K экран", 3840, 2160, false), ("4K фото", 3840, 2160, true) }) {
+      var p = Make(w, h, photo); byte[] png = Wic.Encode(p, false), dib = Dib.Build(p, false), fci = ImageCodec.Encode(p, true); var small = ImageCodec.Downscale(p, 320, 200);
+      Console.WriteLine($"{name}: PNG {png.Length >> 10} КБ, черновик {fci.Length >> 10} КБ | PNG в точки {Med(() => Wic.Decode(png)):F0} | DIB в точки {Med(() => Dib.Parse(dib)):F0} | SHA-256 точек {Med(() => System.Security.Cryptography.SHA256.HashData(p.Bgra)):F0} | быстрое сжатие {Med(() => ImageCodec.Encode(p, true)):F0} | проверка {Med(() => ImageCodec.Decode(fci).Bgra.AsSpan().SequenceEqual(p.Bgra)):F0} | уменьшение {Med(() => ImageCodec.Downscale(p, 320, 200)):F0} | миниатюра JPEG {Med(() => Wic.Encode(small, true)):F0}");
+      foreach (bool asPng in new[] { true, false }) { var make = new List<double>(); var prep = new List<double>(); var add = new List<double>();
+        for (int i = 0; i < 12; i++) { p.Bgra[0] = (byte)++mark; p.Bgra[4] = (byte)(mark >> 8); var r = new RawClip(); r.Formats[asPng ? "PNG" : "CF_DIB"] = asPng ? Wic.Encode(p, false) : Dib.Build(p, false);
+          var sw = Stopwatch.StartNew(); var c = Normalizer.Make(r)!; double t1 = sw.Elapsed.TotalMilliseconds; Store.Prepare(c, true); double t2 = sw.Elapsed.TotalMilliseconds; s.Add(c, true); double t3 = sw.Elapsed.TotalMilliseconds; if (i > 2) { make.Add(t1); prep.Add(t2 - t1); add.Add(t3 - t2); } }
+        make.Sort(); prep.Sort(); add.Sort(); Console.WriteLine($"  {(asPng ? "из PNG" : "из DIB")}: разбор {make[4]:F0} + подготовка {prep[4]:F0} + запись на диск {add[4]:F0} (худшая {add[^1]:F0})"); } }
+  }
   public static void Run(string[] a) {
     string dir = a[1]; int n = int.Parse(a[2]); var rnd = new Random(1);
     string[] w = "буфер обмена история запись текст ссылка картинка проект договор аренда сборка ошибка window clipboard search native request server update release version файл папка сообщение заметка видео музыка перевод строка панель список настройка поиск быстрый хранение".Split(' ');

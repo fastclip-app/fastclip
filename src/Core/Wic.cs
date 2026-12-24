@@ -28,9 +28,7 @@ public static class Wic
             var pd = Wait(dec.GetPixelDataAsync(BitmapPixelFormat.Bgra8, BitmapAlphaMode.Straight, new BitmapTransform(),
                 ExifOrientationMode.IgnoreExifOrientation, ColorManagementMode.DoNotColorManage));
             var px = pd.DetachPixelData();
-            bool alpha = false;
-            for (int i = 3; i < px.Length; i += 4) if (px[i] != 255) { alpha = true; break; }
-            return new((int)dec.PixelWidth, (int)dec.PixelHeight, px, alpha);
+            return new((int)dec.PixelWidth, (int)dec.PixelHeight, px, Alpha: !Dib.AlphaRange(px).all255);
         }
         catch (Exception e) when (e is not OutOfMemoryException) { return null; }
     }

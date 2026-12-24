@@ -83,16 +83,33 @@ public static partial class Normalizer
 
     static NewClip MakeImage(Pixels p, RawClip r)
     {
-        using var h = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
-        Span<byte> head = stackalloc byte[10];
-        head[0] = (byte)'I'; head[1] = p.Alpha ? (byte)1 : (byte)0;
-        BinaryPrimitives.WriteInt32LittleEndian(head[2..], p.Width); BinaryPrimitives.WriteInt32LittleEndian(head[6..], p.Height);
-        h.AppendData(head); h.AppendData(p.Bgra);
+        // Куски по 1 МБ считаются на всех ядрах: одним потоком 4K занимал бы дольше, чем всё остальное вместе
+        const int chunk = 1 << 20;
+        int n = (int)(((long)p.Bgra.Length + chunk - 1) / chunk);
+        var all = new byte[10 + 32 * n];
+        Head(p, 'J').CopyTo(all, 0);
+        Parallel.For(0, n, i => SHA256.HashData(p.Bgra.AsSpan(i * chunk, Math.Min(chunk, p.Bgra.Length - i * chunk)), all.AsSpan(10 + 32 * i, 32)));
         return new()
         {
-            Kind = ClipKind.Image, Hash = h.GetHashAndReset()[..16], Preview = $"{p.Width}×{p.Height}", Size = (long)p.Width * p.Height,
+            Kind = ClipKind.Image, Hash = SHA256.HashData(all)[..16], Preview = $"{p.Width}×{p.Height}", Size = (long)p.Width * p.Height,
             Width = p.Width, Height = p.Height, Color = Average(p), Flags = p.Alpha ? ClipFlags.Alpha : 0
         };
+    }
+
+    static byte[] Head(Pixels p, char kind)
+    {
+        var head = new byte[10];
+        head[0] = (byte)kind; head[1] = p.Alpha ? (byte)1 : (byte)0;
+        BinaryPrimitives.WriteInt32LittleEndian(head.AsSpan(2), p.Width); BinaryPrimitives.WriteInt32LittleEndian(head.AsSpan(6), p.Height);
+        return head;
+    }
+
+    /// <summary>Хэш картинки, каким его считала версия 1.0.0: одним потоком по всем точкам.</summary>
+    public static byte[] OldImageHash(Pixels p)
+    {
+        using var h = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+        h.AppendData(Head(p, 'I')); h.AppendData(p.Bgra);
+        return h.GetHashAndReset()[..16];
     }
 
     static Pixels? ReadImage(Dictionary<string, byte[]> f, out byte[]? original, out Part part)

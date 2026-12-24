@@ -38,8 +38,11 @@ public sealed class Store : IDisposable
         Main.Exec("CREATE TABLE IF NOT EXISTS drafts(blob INTEGER PRIMARY KEY)"); // картинки, которые ещё предстоит сжать плотно
         _curVol = (int)Math.Max(1, Main.Long("SELECT max(vol) FROM blobs"));
         _curBytes = new FileInfo(VolPath(_curVol)) is { Exists: true } fi ? fi.Length : 0;
+        // Картинки до этого номера записаны со старым хэшем (см. FindOld)
+        if (Get("oldhash") is { Length: > 0 } last) _oldHash = long.Parse(last); else Set("oldhash", (_oldHash = Main.Long("SELECT max(id) FROM clips")).ToString());
         FinishDeletes();
     }
+    readonly long _oldHash;
 
     void Init()
     {
@@ -113,6 +116,7 @@ public sealed class Store : IDisposable
     public (long id, bool isNew, long old) Add(NewClip c, bool quick = false)
     {
         long old = Find(c.Hash);
+        if (old == 0) old = FindOld(c);
         if (old == 0) Prepare(c, quick);
         byte[]? thumb = c.Thumb;
         long result = 0;
@@ -134,6 +138,17 @@ public sealed class Store : IDisposable
     }
 
     long Find(byte[] hash) { using var s = Main.Prep("SELECT id FROM clips WHERE hash=?1"); s.Bind(1, hash); return s.Step() ? s.Long(0) : 0; }
+
+    /// <summary>Та же картинка от версии 1.0.0. Старый хэш считается долго, поэтому только если есть запись с таким же размером и средним цветом.</summary>
+    long FindOld(NewClip c)
+    {
+        if (_oldHash == 0 || c.Kind != ClipKind.Image || c.Pixels is not { } px) return 0;
+        const string same = "SELECT 1 FROM clips WHERE kind=3 AND id<=?1 AND width=?2 AND height=?3 AND color=?4 AND deleted";
+        if (Main.Long($"SELECT EXISTS({same}=0) OR EXISTS({same}<>0)", _oldHash, c.Width, c.Height, c.Color) == 0) return 0;
+        long id = Find(Normalizer.OldImageHash(px));
+        if (id != 0) { using var s = Main.Prep("UPDATE clips SET hash=?2 WHERE id=?1"); s.Bind(1, id).Bind(2, c.Hash).Done(); }
+        return id;
+    }
 
     long Raise(long old, NewClip c, int app)
     {
