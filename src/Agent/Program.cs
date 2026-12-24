@@ -8,7 +8,7 @@ namespace FastClip;
 
 /// <summary>
 /// Фоновая программа: слушает буфер, владеет базой, держит значок и горячую клавишу, следит за окном.
-/// Потоки: главный (значок, клавиша, команды) · слушатель (только уведомления) · читатель (буфер) · писатель (разбор и база).
+/// Потоки: главный (значок, клавиша, команды) · слушатель (только уведомления) · читатель (буфер) · писатель (разбор и база) · сжатие (черновики картинок).
 /// </summary>
 static unsafe class Program
 {
@@ -21,7 +21,7 @@ static unsafe class Program
     static Store _store = null!;
 
     static readonly BlockingCollection<Action> Work = []; // работа для потока, который владеет базой
-    static readonly AutoResetEvent ReadNow = new(false);
+    static readonly AutoResetEvent ReadNow = new(false), SqueezeNow = new(false);
     static readonly CancellationTokenSource Stop = new();
     static long _queued; // байт в очереди писателя
     static volatile bool _writerDone; static Thread _writer = null!;
@@ -69,6 +69,7 @@ static unsafe class Program
             var writer = _writer = new Thread(Writer) { Name = "writer", IsBackground = true }; writer.Start();
             new Thread(Reader) { Name = "reader", IsBackground = true, Priority = ThreadPriority.Highest }.Start();
             new Thread(Listener) { Name = "listener", IsBackground = true, Priority = ThreadPriority.Highest }.Start();
+            new Thread(Squeezer) { Name = "squeezer", IsBackground = true, Priority = ThreadPriority.BelowNormal }.Start(); SqueezeNow.Set(); // черновики прошлого запуска
             Tray(0); if (first) PickKey(); else RegisterKey();
             if (!args.Contains("--no-ui")) StartUi();
             SetTimer(_shell, 1, 3_600_000, 0); // раз в час: резервная копия и очистка корзины
@@ -130,14 +131,17 @@ static unsafe class Program
             {
                 var r = new RawClip();
                 (r.AppPath, r.Title) = Clipboard.Source(_foreground);
-                var res = Clipboard.Read(r, out uint seq);
+                long now = Environment.TickCount64;
+                var res = Clipboard.Read(r, out uint seq, force: _waitFrom != 0 && now - _waitFrom > 300);
+                if (res == Clipboard.Result.Later) { if (_waitFrom == 0) _waitFrom = now; Thread.Sleep(15); ReadNow.Set(); continue; }
                 if (res == Clipboard.Result.Busy)
                 {
                     if (GetClipboardSequenceNumber() == seq) { Thread.Sleep(500); if (++_busy < 20) { ReadNow.Set(); continue; } Lost("буфер занят другой программой"); }
                     else { ReadNow.Set(); continue; }
                 }
-                _busy = 0; _seen = seq;
+                _busy = 0; _waitFrom = 0; _seen = seq;
                 if (res != Clipboard.Result.Saved || IsMuted(r.AppPath)) continue;
+                if (r.Title.Length == 0) r.Title = Clipboard.ShotTitle(r, _foreground);
                 long size = r.Formats.Values.Sum(d => (long)d.Length);
                 while (Interlocked.Read(ref _queued) > 512L << 20) Thread.Sleep(20); // ждём, но не теряем
                 Interlocked.Add(ref _queued, size);
@@ -147,7 +151,7 @@ static unsafe class Program
             catch (Exception e) { Log.Write("чтение буфера: " + e); Lost(e.Message); }
         }
     }
-    static int _busy;
+    static int _busy; static long _waitFrom;
 
     static volatile string _muted = "";
     static bool IsMuted(string app) => _muted.Length > 0 && _muted.Split('|').Contains(Path.GetFileName(app), StringComparer.OrdinalIgnoreCase);
@@ -170,14 +174,51 @@ static unsafe class Program
         var c = Normalizer.Make(r);
         if (c is null) return;
         for (int i = 0; ; i++)
-            try { var (id, _, old) = _store.Add(c); PostMessageW(_uiWnd, Ipc.NewClip, (nuint)old, (nint)id); return; }
+            try
+            {
+                var (id, _, old) = _store.Add(c, quick: true); PostMessageW(_uiWnd, Ipc.NewClip, (nuint)old, (nint)id);
+                if (c.Draft) SqueezeNow.Set();
+                long ms = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() - r.Time; if (ms > 1000) Log.Write($"медленно: {c.Kind} {c.Width}×{c.Height}, до записи {ms} мс");
+                return;
+            }
             catch (DbException e) when (i < 30 && !_exiting) { Log.Write($"запись не удалась, повтор {i + 1}: {e.Message}"); Thread.Sleep(Math.Min(10_000, 200 << i)); } // диск полон или занят
             catch (DbException e) { Lost(e.Message); return; }
     }
 
+    /// <summary>Черновики картинок сжимает плотно, когда копирование затихло. Базу меняет по-прежнему только писатель.</summary>
+    static void Squeezer()
+    {
+        Store? s = null;
+        while (!_exiting)
+        {
+            SqueezeNow.WaitOne();
+            while (SqueezeNow.WaitOne(2000)) { }
+            try
+            {
+                s ??= new Store(_dir, readOnly: true);
+                foreach (long blob in s.Drafts())
+                {
+                    if (_exiting) return;
+                    (Part, byte[])? better = null;
+                    try { better = s.Squeeze(blob); } catch (InvalidDataException e) { Log.Write("черновик картинки: " + e.Message); }
+                    var done = new ManualResetEventSlim();
+                    Work.Add(() => { try { _store.FinishDraft(blob, better); } finally { done.Set(); } });
+                    done.Wait();
+                }
+            }
+            catch (Exception e) { Log.Write("сжатие картинок: " + e); } // черновик цел, попробуем в следующий раз
+        }
+    }
+
     static void Maintain()
     {
-        try { _store.Purge(DateTimeOffset.UtcNow.AddDays(-30).ToUnixTimeMilliseconds()); _store.BackupIfDue(); }
+        try
+        {
+            bool stale = _store.Main.Long("SELECT count(*) FROM dead_blobs") > 0;
+            _store.Purge(DateTimeOffset.UtcNow.AddDays(-30).ToUnixTimeMilliseconds()); _store.FinishDeletes();
+            if (stale) PostMessageW(_uiWnd, Ipc.Changed, 0, 0); // в окне могли остаться номера прежних тел
+            _store.BackupIfDue();
+        }
         catch (Exception e) { Log.Write("обслуживание: " + e); }
     }
 

@@ -35,6 +35,7 @@ public sealed class Store : IDisposable
         _thumbs = new Db(Path.Combine(dir, "thumbs.db"), readOnly);
         if (readOnly) return;
         _thumbs.Exec("PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; CREATE TABLE IF NOT EXISTS thumbs(blob INTEGER PRIMARY KEY, data BLOB NOT NULL)");
+        Main.Exec("CREATE TABLE IF NOT EXISTS drafts(blob INTEGER PRIMARY KEY)"); // картинки, которые ещё предстоит сжать плотно
         _curVol = (int)Math.Max(1, Main.Long("SELECT max(vol) FROM blobs"));
         _curBytes = new FileInfo(VolPath(_curVol)) is { Exists: true } fi ? fi.Length : 0;
         FinishDeletes();
@@ -79,16 +80,18 @@ public sealed class Store : IDisposable
 
     // ---------- запись ----------
 
-    /// <summary>Тяжёлая часть без обращения к базе: сжатие картинки, проверка, миниатюра. Можно звать из любого потока.</summary>
-    public static void Prepare(NewClip c)
+    const int DraftBytes = 2_000_000; // от полумиллиона точек: мелкие картинки и так сжимаются мгновенно
+
+    /// <summary>Тяжёлая часть без обращения к базе: сжатие картинки, проверка, миниатюра. Можно звать из любого потока.
+    /// quick: большую картинку сохранить как черновик, чтобы она появилась в истории сразу.</summary>
+    public static void Prepare(NewClip c, bool quick = false)
     {
         if (c.Prepared) return;
         if (c.Pixels is { } px)
         {
-            byte[] fci = ImageCodec.Encode(px);
-            if (!ImageCodec.Decode(fci).Bgra.AsSpan().SequenceEqual(px.Bgra)) throw new InvalidOperationException("Кодек вернул другую картинку"); // без потерь — значит проверяем
-            bool png = c.OriginalPng is { } o && (o.Length <= fci.Length || Normalizer.PngNeedsOriginal(o));
-            c.Parts.Add(png ? (Part.Png, c.OriginalPng!) : (Part.Image, fci));
+            c.Draft = quick && px.Bgra.Length >= DraftBytes;
+            if (c.Draft && c.OriginalPng is { } o) { c.Parts.Add((Part.Png, o)); c.Draft = !Normalizer.PngNeedsOriginal(o); } // готовый PNG уже без потерь
+            else c.Parts.Add(Compress(px, c.OriginalPng, c.Draft));
             c.Thumb = MakeThumb(px);
             c.Pixels = null; c.OriginalPng = null;
         }
@@ -97,13 +100,20 @@ public sealed class Store : IDisposable
         c.Prepared = true;
     }
 
+    static (Part part, byte[] data) Compress(Pixels px, byte[]? png, bool fast)
+    {
+        byte[] fci = ImageCodec.Encode(px, fast);
+        if (!ImageCodec.Decode(fci).Bgra.AsSpan().SequenceEqual(px.Bgra)) throw new InvalidOperationException("Кодек вернул другую картинку"); // без потерь — значит проверяем
+        return png is not null && (png.Length <= fci.Length || Normalizer.PngNeedsOriginal(png)) ? (Part.Png, png) : (Part.Image, fci);
+    }
+
     static bool IsPicture(Part p) => p is Part.Image or Part.Png or Part.Jpeg;
 
     /// <summary>Сохраняет запись. Уже известное содержание не дублируется, а поднимается наверх.</summary>
-    public (long id, bool isNew, long old) Add(NewClip c)
+    public (long id, bool isNew, long old) Add(NewClip c, bool quick = false)
     {
         long old = Find(c.Hash);
-        if (old == 0) Prepare(c);
+        if (old == 0) Prepare(c, quick);
         byte[]? thumb = c.Thumb;
         long result = 0;
         Main.Tx(() =>
@@ -157,6 +167,7 @@ public sealed class Store : IDisposable
         foreach (var (p, d) in c.Parts)
         {
             long blob = PutPart(id, p, d, c.Packed[d]);
+            if (c.Draft && IsPicture(p)) Main.Run("INSERT OR IGNORE INTO drafts VALUES(?1)", blob);
             if (thumb is null || !IsPicture(p)) continue;
             using var s = _thumbs.Prep("INSERT OR REPLACE INTO thumbs VALUES(?1,?2)");
             s.Bind(1, blob).Bind(2, thumb).Done();
@@ -237,6 +248,35 @@ public sealed class Store : IDisposable
         s.Bind(1, exe).Bind(2, path).Bind(3, name).Done();
     }
 
+    // ---------- черновики картинок ----------
+
+    public List<long> Drafts() { var l = new List<long>(); using var s = Main.Prep("SELECT blob FROM drafts ORDER BY blob"); while (s.Step()) l.Add(s.Long(0)); return l; }
+
+    /// <summary>Плотно сжимает черновик. Только читает базу, поэтому работает в своём потоке со своим соединением. null: сжимать нечего.</summary>
+    public (Part part, byte[] data)? Squeeze(long blob)
+    {
+        var (png, d) = Snapshot(() =>
+        {
+            var p = (Part)Main.Long("SELECT part FROM parts WHERE blob=?1 LIMIT 1", blob);
+            return (p == Part.Png, p is Part.Image or Part.Png ? Read(Main.Long("SELECT clip FROM parts WHERE blob=?1 LIMIT 1", blob), p) : null);
+        });
+        return d is not null && (png ? Wic.Decode(d) : ImageCodec.Decode(d)) is { } px ? Compress(px, png ? d : null, fast: false) : null;
+    }
+
+    /// <summary>Ставит плотную картинку на место черновика. Старое тело и его миниатюру уберёт FinishDeletes: окно ещё может их показывать.</summary>
+    public void FinishDraft(long blob, (Part part, byte[] data)? better) => Main.Tx(() =>
+    {
+        if (better is { } b && b.data.Length < Main.Long("SELECT size FROM blobs WHERE id=?1", blob))
+        {
+            long id = PutBlob(b.data.Length, b.data, 0);
+            _thumbs.Run("INSERT OR REPLACE INTO thumbs SELECT ?2,data FROM thumbs WHERE blob=?1", blob, id);
+            Main.Run("UPDATE parts SET blob=?2, part=?3 WHERE blob=?1", blob, id, (long)b.part);
+            Main.Run("INSERT OR IGNORE INTO dead_blobs SELECT id,vol FROM blobs WHERE id=?1", blob);
+            Main.Run("DELETE FROM blobs WHERE id=?1", blob);
+        }
+        Main.Run("DELETE FROM drafts WHERE blob=?1", blob);
+    });
+
     public void SetPinned(long id, bool on) => Main.Run("UPDATE clips SET flags=(flags&~1)|?2 WHERE id=?1", id, on ? 1 : 0);
 
     /// <summary>Мягкое удаление: запись исчезает из списка, но её можно вернуть.</summary>
@@ -291,16 +331,21 @@ public sealed class Store : IDisposable
     }
 
     /// <summary>Чистит тома после фиксации в history.db. Прерванная чистка продолжится при следующем запуске.</summary>
-    void FinishDeletes()
+    public int FinishDeletes()
     {
         var dead = new List<(long blob, int vol)>();
         using (var s = Main.Prep("SELECT blob,vol FROM dead_blobs")) while (s.Step()) dead.Add((s.Long(0), s.Int(1)));
         foreach (var (blob, vol) in dead)
         {
-            if (vol != 0) Vol(vol)?.Run("DELETE FROM blob WHERE id=?1", blob);
+            if (vol != 0 && Vol(vol) is { } v)
+            {
+                if (vol == _curVol) _curBytes = Math.Max(0, _curBytes - v.Long("SELECT length(data)+200 FROM blob WHERE id=?1", blob)); // место займут следующие
+                v.Run("DELETE FROM blob WHERE id=?1", blob);
+            }
             _thumbs.Run("DELETE FROM thumbs WHERE blob=?1", blob);
             Main.Run("DELETE FROM dead_blobs WHERE blob=?1", blob);
         }
+        return dead.Count;
     }
 
     // ---------- чтение ----------
@@ -349,8 +394,15 @@ public sealed class Store : IDisposable
 
     public Pixels? ReadImage(long clip)
     {
-        if (Read(clip, Part.Image) is { } f) return ImageCodec.Decode(f);
-        return (Read(clip, Part.Png) ?? Read(clip, Part.Jpeg)) is { } o ? Wic.Decode(o) : Read(clip, Part.Raw) is { } r ? Dib.Parse(r) : null;
+        var (f, o, r) = Snapshot(() => Read(clip, Part.Image) is { } i ? (i, null, null) : (Read(clip, Part.Png) ?? Read(clip, Part.Jpeg)) is { } p ? (null, p, null) : ((byte[]?)null, (byte[]?)null, Read(clip, Part.Raw)));
+        return f is not null ? ImageCodec.Decode(f) : o is not null ? Wic.Decode(o) : r is not null ? Dib.Parse(r) : null;
+    }
+
+    /// <summary>Несколько запросов видят базу в одном и том же состоянии: иначе черновик могут заменить между ними.</summary>
+    T Snapshot<T>(Func<T> read)
+    {
+        Main.Exec("BEGIN");
+        try { return read(); } finally { Main.Exec("COMMIT"); }
     }
 
     public byte[]? Thumb(long blob) { using var s = _thumbs.Prep("SELECT data FROM thumbs WHERE blob=?1"); s.Bind(1, blob); return s.Step() ? s.Span(0).ToArray() : null; }

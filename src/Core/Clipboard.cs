@@ -10,17 +10,19 @@ public static unsafe class Clipboard
         Png = RegisterClipboardFormatW("PNG"), Jfif = RegisterClipboardFormatW("JFIF"), Jpeg = RegisterClipboardFormatW("JPEG"),
         Excel = RegisterClipboardFormatW("XML Spreadsheet"), DropEffect = RegisterClipboardFormatW("Preferred DropEffect"),
         Exclude = RegisterClipboardFormatW("ExcludeClipboardContentFromMonitorProcessing"), Ignore = RegisterClipboardFormatW("Clipboard Viewer Ignore"),
-        History = RegisterClipboardFormatW("CanIncludeInClipboardHistory"), Cloud = RegisterClipboardFormatW("CanUploadToCloudClipboard");
+        History = RegisterClipboardFormatW("CanIncludeInClipboardHistory"), Cloud = RegisterClipboardFormatW("CanUploadToCloudClipboard"),
+        DataObject = RegisterClipboardFormatW("DataObject");
     public static readonly uint Own = RegisterClipboardFormatW("FastClip.Clip");
 
-    public enum Result { Saved, Empty, OwnWrite, Excluded, Unsupported, Busy }
+    /// <summary>Later: программа ещё дописывает буфер, прочитать чуть позже.</summary>
+    public enum Result { Saved, Empty, OwnWrite, Excluded, Unsupported, Busy, Later }
 
     /// <summary>Дешёвая проверка без открытия буфера: пароли и всё, что просили не запоминать.</summary>
     static bool IsExcluded() => IsClipboardFormatAvailable(Exclude) || IsClipboardFormatAvailable(Ignore);
 
     static bool Open(nint hwnd, Func<bool>? giveUp = null)
     {
-        for (int wait = 5, total = 0; ; total += wait, wait = Math.Min(wait * 2, 500))
+        for (int wait = 5, total = 0; ; total += wait, wait = Math.Min(wait * 2, total < 1000 ? 20 : 500)) // первую секунду часто: буфер обычно занят лишь на миг
         {
             if (OpenClipboard(hwnd)) return true;
             if (total > 10_000 || giveUp?.Invoke() == true) return false;
@@ -38,8 +40,11 @@ public static unsafe class Clipboard
         finally { GlobalUnlock(h); }
     }
 
-    /// <summary>Копирует нужные форматы. Разбор и сжатие — потом, когда буфер уже отпущен.</summary>
-    public static Result Read(RawClip r, out uint sequence)
+    /// <summary>OLE кладёт сюда окно, которое выдаст данные по запросу. Ноль: данные уже целиком в буфере.</summary>
+    static bool IsPromise() => IsClipboardFormatAvailable(DataObject) && Get(DataObject) is { } d && d.AsSpan(0, Math.Min(d.Length, sizeof(nint))).ContainsAnyExcept((byte)0);
+
+    /// <summary>Копирует нужные форматы. Разбор и сжатие — потом, когда буфер уже отпущен. force: больше не ждать, что программа допишет буфер.</summary>
+    public static Result Read(RawClip r, out uint sequence, bool force = false)
     {
         sequence = GetClipboardSequenceNumber();
         if (CountClipboardFormats() == 0) return Result.Empty;
@@ -47,13 +52,18 @@ public static unsafe class Clipboard
         if (IsExcluded()) return Result.Excluded;
         // Пока мы ждём отложенные данные от зависшей программы, буфер заперт для всех. Поэтому сначала проверяем владельца
         nint owner = GetClipboardOwner();
-        if (owner != 0 && SendMessageTimeoutW(owner, 0, 0, 0, 2 /* ABORTIFHUNG */, 250, out _) == 0 && IsHungAppWindow(owner)) return Result.Busy;
+        // Программы на .NET (ShareX до перехода на Avalonia) пишут через OLE в два шага: сначала обещание, потом сами данные, и всё это время
+        // не отвечают. Если открыть буфер между шагами, они заснут на 100 мс, а мы будем ждать их. Готовые данные владельца не требуют
+        bool ole = owner != 0 && ClassName(owner) == "CLIPBRDWNDCLASS";
+        bool silent = owner != 0 && SendMessageTimeoutW(owner, 0, 0, 0, 2 /* ABORTIFHUNG */, ole ? 20u : 250u, out _) == 0;
+        if (silent && !ole && IsHungAppWindow(owner)) return Result.Busy;
         uint start = sequence;
         if (!Open(0, () => GetClipboardSequenceNumber() != start)) return Result.Busy;
         try
         {
             if (IsClipboardFormatAvailable(Own)) return Result.OwnWrite;
             if (IsExcluded()) return Result.Excluded;
+            if (silent && ole && IsPromise()) { if (!force) return Result.Later; if (IsHungAppWindow(owner)) return Result.Busy; }
             if (IsClipboardFormatAvailable(History) && Get(History) is { Length: >= 4 } hist && BitConverter.ToInt32(hist) == 0) return Result.Excluded;
 
             long t0 = Environment.TickCount64;
@@ -104,6 +114,11 @@ public static unsafe class Clipboard
         bool same = fg == pid || fg != 0 && path.Length > 0 && ProcessPath(fg).Equals(path, StringComparison.OrdinalIgnoreCase);
         return (path, same ? WindowText(foreground) : "");
     }
+
+    /// <summary>Снимок ShareX: заголовок снятого окна. Сама программа окна не показывает, а картинки ищутся только по заголовку.</summary>
+    public static string ShotTitle(RawClip r, nint foreground) =>
+        Path.GetFileName(r.AppPath).Equals("ShareX.exe", StringComparison.OrdinalIgnoreCase) && foreground != 0
+        && !r.Formats.ContainsKey("CF_UNICODETEXT") && !r.Formats.ContainsKey("CF_HDROP") ? WindowText(foreground) : "";
 
     // ---------- запись ----------
 

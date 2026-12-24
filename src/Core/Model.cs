@@ -27,7 +27,7 @@ public sealed class NewClip
     public readonly List<(Part part, byte[] data)> Parts = [];
     public Pixels? Pixels;                  // кодируется при записи, если такой картинки ещё нет
     public byte[]? OriginalPng, Thumb;
-    public bool Prepared;
+    public bool Prepared, Draft;            // Draft: картинка записана быстро, плотно её сожмут позже
     public Dictionary<byte[], (byte[] stored, int codec)> Packed = new(ReferenceEqualityComparer.Instance);
 }
 

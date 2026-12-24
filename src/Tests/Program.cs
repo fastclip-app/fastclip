@@ -62,6 +62,21 @@ Group("хранилище", () => {
         s.SetDeleted(big, true); s.SetDeleted(img, true); Ok(s.Purge(long.MaxValue) == 2 && s.Main.Long("SELECT count(*) FROM dead_blobs") == 0, "purge"); Ok(s.Apps().Sum(x => x.Count) == ro.Ids(default).Length, "app counts"); s.BackupIfDue(); Ok(File.Exists(Path.Combine(dir, "backup", "history-1.db")), "backup");
         bool blocked = false; try { ro.Set("x", "y"); } catch (DbException) { blocked = true; } Ok(blocked, "reader cannot write"); }
 });
+Group("снимок экрана: сначала черновик, потом плотное сжатие", () => {
+    string d3 = dir + "-draft"; var dibPic = Img(1600, 900, false, 1); var pngPic = Img(1500, 800, true, 1); byte[] png = Wic.Encode(pngPic, false);
+    using (var s = new Store(d3)) using (var ro = new Store(d3, true)) {
+        var r1 = new RawClip(); r1.Formats["CF_DIB"] = Dib.Build(dibPic, false);
+        var r2 = new RawClip(); r2.Formats["PNG"] = png; r2.Formats["CF_DIB"] = Dib.Build(dibPic, false); r2.Formats["HTML Format"] = Encoding.UTF8.GetBytes("<img src=\"a.png\"/>"); // так кладёт ShareX
+        long x = s.Add(Normalizer.Make(r1)!, quick: true).id, y = s.Add(Normalizer.Make(r2)!, quick: true).id, small = s.Add(Normalizer.Make(new RawClip { Formats = { ["CF_DIB"] = Dib.Build(Img(200, 100, false, 1), false) } })!, quick: true).id;
+        Ok(ro.Row(y)!.Kind == ClipKind.Image && ro.Read(y, Part.Png)!.AsSpan().SequenceEqual(png), "PNG лёг как есть"); Ok(ro.Drafts().Count == 2, "мелкая картинка сжата сразу");
+        Ok(ro.ReadImage(x)!.Bgra.AsSpan().SequenceEqual(dibPic.Bgra) && ro.ReadImage(y)!.Bgra.AsSpan().SequenceEqual(pngPic.Bgra), "черновик точка в точку");
+        long old = ro.Row(x)!.ImageBlob, was = ro.Read(x, Part.Image)!.Length; foreach (long d in ro.Drafts()) s.FinishDraft(d, ro.Squeeze(d));
+        Ok(ro.Drafts().Count == 0 && ro.Read(x, Part.Image)!.Length < was, "стало меньше"); Ok(ro.Thumb(old) is not null && ro.Thumb(ro.Row(x)!.ImageBlob) is not null, "миниатюра на месте по старому и новому номеру");
+        Ok(s.FinishDeletes() > 0 && ro.Thumb(old) is null && ro.ReadImage(x)!.Bgra.AsSpan().SequenceEqual(dibPic.Bgra) && ro.ReadImage(y)!.Bgra.AsSpan().SequenceEqual(pngPic.Bgra), "после уборки точка в точку");
+        var again = new RawClip(); again.Formats["CF_DIB"] = Dib.Build(dibPic, false); var (_, isNew, _) = s.Add(Normalizer.Make(again)!, quick: true); Ok(!isNew && ro.Drafts().Count == 0, "повтор снимка не создаёт черновик");
+        var gone = new RawClip(); gone.Formats["CF_DIB"] = Dib.Build(Img(1600, 900, false, 2), false); long z = s.Add(Normalizer.Make(gone)!, quick: true).id; s.SetDeleted(z, true); s.Purge(long.MaxValue); foreach (long d in ro.Drafts()) s.FinishDraft(d, ro.Squeeze(d)); Ok(ro.Drafts().Count == 0 && ro.Row(z) is null, "черновик удалённой записи забыт"); }
+    Directory.Delete(d3, true);
+});
 Group("проверка и копия базы во время записи", () => {
     string d2 = dir + "-stress"; int bad = 0, runs = 0; string first = ""; bool stop = false;
     using (var s = new Store(d2)) {

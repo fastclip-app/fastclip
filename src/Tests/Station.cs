@@ -59,6 +59,14 @@ static unsafe class Station {
       var back = new RawClip(); OpenClipboard(0); nint hd = GetClipboardData(8); var bytes = new ReadOnlySpan<byte>(GlobalLock(hd), (int)GlobalSize(hd)).ToArray(); GlobalUnlock(hd); CloseClipboard(); Ok(Dib.Parse(bytes)!.Bgra.AsSpan().SequenceEqual(p.Bgra), "картинка вернулась в буфер без изменений");
       long first = s.Ids(default)[N0]; nint a = Ipc.Agent(dir); Ipc.SendMany(dir, Ipc.Pin, [first]); Ipc.SendMany(dir, Ipc.Delete, [imgId]); Ok(Ipc.SendSetting(dir, "muted", "x.exe"), "WM_COPYDATA"); Pump(400); Ok(s.Ids(new(Pinned: true)).SequenceEqual([first]) && N() == B && s.Get("muted") == "x.exe", "избранное, удаление, настройка");
       var two = s.Ids(default)[^2..]; Ok(Ipc.SendMany(dir, Ipc.Delete, two), "пачка: сообщение"); Pump(400); Ok(N() == B - 2, "пачка удалена"); Ipc.SendMany(dir, Ipc.Undelete, two); Pump(400); Ok(N() == B, "пачка возвращена");
+      // .NET пишет буфер в два шага и между ними не отвечает: обещание, потом данные. Читатель не должен держать буфер запертым
+      fixed (char* n = "CLIPBRDWNDCLASS") { var c = new WNDCLASSEXW { Size = (uint)sizeof(WNDCLASSEXW), Proc = &Proc, Name = n }; RegisterClassExW(c); }
+      nint main = _hwnd; _hwnd = CreateWindowExW(0, "CLIPBRDWNDCLASS", null, 0x80000000, 0, 0, 0, 0, 0, 0, 0, 0); _late = "обещание";
+      Put((F("DataObject"), BitConverter.GetBytes((long)_hwnd)), (13, null)); Thread.Sleep(150); int tries = 0; while (!OpenClipboard(_hwnd) && tries < 100) { tries++; Thread.Sleep(10); }
+      EmptyClipboard(); SetClipboardData(F("DataObject"), Mem(new byte[8])); SetClipboardData(13, Mem(U("снимок .NET"))); CloseClipboard(); var sw = Stopwatch.StartNew(); while (N() < B + 1 && sw.ElapsedMilliseconds < 3000) Thread.Sleep(5);
+      Ok(tries < 5 && N() == B + 1 && Last().Preview == "снимок .NET", $"запись .NET в два шага: повторов {tries}, в истории через {sw.ElapsedMilliseconds} мс"); B++; _hwnd = main;
+      var big = new Pixels(3840, 2160, new byte[3840 * 2160 * 4], false); for (int i = 0; i < big.Bgra.Length; i++) big.Bgra[i] = i % 4 == 3 ? (byte)255 : (byte)(i / 977 ^ i / 15360);
+      byte[] shot = Dib.Build(big, false), shotPng = Wic.Encode(big, false); Put((8, shot), (F("PNG"), shotPng)); sw.Restart(); Ok(Wait(B + 1), $"снимок 4K, как у ShareX: в истории через {sw.ElapsedMilliseconds} мс"); B++;
       OpenClipboard(_hwnd); Pump(1500); EmptyClipboard(); SetClipboardData(13, Mem(U("после долгой блокировки " + Environment.ProcessId))); CloseClipboard(); Ok(Wait(B + 1), "буфер был заперт 1,5 с");
       var pr = Process.GetProcessesByName("FastClip").FirstOrDefault(x => x.Id != Environment.ProcessId); if (pr != null) o.AppendLine($"агент: private {pr.PrivateMemorySize64 >> 20} МБ, working set {pr.WorkingSet64 >> 20} МБ, CPU {pr.TotalProcessorTime.TotalMilliseconds:F0} мс");
       PostMessageW(a, Ipc.Quit, 0, 0);

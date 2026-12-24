@@ -22,8 +22,10 @@ public static class ImageCodec
     const int Head = 17, StripBytes = 4 << 20;
     const long MaxPixels = 500_000_000; // защита от повреждённого заголовка
 
-    public static byte[] Encode(Pixels px)
+    /// <summary>fast: в несколько раз быстрее, но файл больше. Годится для черновика, который позже сожмут как следует.</summary>
+    public static byte[] Encode(Pixels px, bool fast = false)
     {
+        int q = fast ? 1 : 5;
         int bpp = px.Alpha ? 4 : 3, w = px.Width, h = px.Height, stride = checked(w * bpp);
         int rows = Math.Max(1, StripBytes / stride), n = (h + rows - 1) / rows;
         var strips = new (byte mode, byte[] data)[n];
@@ -35,13 +37,13 @@ public static class ImageCodec
             // и только при близком результате сжимаем полосу обоими способами
             int probe = Math.Min(sh, Math.Max(1, (384 << 10) / stride));
             int verdict = 0; // -1 = как есть, 1 = фильтры, 0 = неясно
-            if (probe * 3 < sh)
+            if (fast || probe * 3 < sh)
             {
                 byte[] part = raw.AsSpan((sh - probe) / 2 * stride, probe * stride).ToArray();
-                long pa = Brotli(part).Length, pb = Brotli(Filter(SubtractGreen(part, bpp), w, probe, bpp)).Length;
-                verdict = pb * 100 < pa * 85 ? 1 : pa * 100 < pb * 85 ? -1 : 0;
+                long pa = Brotli(part, q).Length, pb = Brotli(Filter(SubtractGreen(part, bpp), w, probe, bpp), q).Length;
+                verdict = fast ? (pb < pa ? 1 : -1) : pb * 100 < pa * 85 ? 1 : pa * 100 < pb * 85 ? -1 : 0;
             }
-            byte[]? a = verdict <= 0 ? Brotli(raw) : null, b = verdict >= 0 ? Brotli(Filter(SubtractGreen(raw, bpp), w, sh, bpp)) : null;
+            byte[]? a = verdict <= 0 ? Brotli(raw, q) : null, b = verdict >= 0 ? Brotli(Filter(SubtractGreen(raw, bpp), w, sh, bpp), q) : null;
             strips[i] = a is null || b is not null && b.Length < a.Length ? ((byte)1, b!) : ((byte)0, a);
         });
         var o = new byte[Head + 5 * n + strips.Sum(s => (long)s.data.Length)];
@@ -127,12 +129,12 @@ public static class ImageCodec
         return o;
     }
 
-    static byte[] Brotli(byte[] s)
+    static byte[] Brotli(byte[] s, int quality)
     {
         byte[] t = ArrayPool<byte>.Shared.Rent(BrotliEncoder.GetMaxCompressedLength(s.Length));
         try
         {
-            if (!BrotliEncoder.TryCompress(s, t, out int n, 5, 24)) throw new InvalidOperationException("Brotli");
+            if (!BrotliEncoder.TryCompress(s, t, out int n, quality, 24)) throw new InvalidOperationException("Brotli");
             return t.AsSpan(0, n).ToArray();
         }
         finally { ArrayPool<byte>.Shared.Return(t); }
