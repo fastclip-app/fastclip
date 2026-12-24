@@ -67,6 +67,7 @@ static unsafe class Station {
       Ok(tries < 5 && N() == B + 1 && Last().Preview == "снимок .NET", $"запись .NET в два шага: повторов {tries}, в истории через {sw.ElapsedMilliseconds} мс"); B++; _hwnd = main;
       var big = new Pixels(3840, 2160, new byte[3840 * 2160 * 4], false); for (int i = 0; i < big.Bgra.Length; i++) big.Bgra[i] = i % 4 == 3 ? (byte)255 : (byte)(i / 977 ^ i / 15360);
       byte[] shot = Dib.Build(big, false), shotPng = Wic.Encode(big, false); Put((8, shot), (F("PNG"), shotPng)); sw.Restart(); Ok(Wait(B + 1), $"снимок 4K, как у ShareX: в истории через {sw.ElapsedMilliseconds} мс"); B++;
+      var tall = new Pixels(300, 2600, new byte[300 * 2600 * 4], false); for (int i = 0; i < tall.Bgra.Length; i++) tall.Bgra[i] = i % 4 == 3 ? (byte)255 : (byte)(i / 1201 ^ i / 7); Ok(Clipboard.Write(_hwnd, 0, [(8, Dib.Build(tall, false))], own: false) && Wait(B + 1) && s.ReadImage(Last().Id)!.Bgra.AsSpan().SequenceEqual(tall.Bgra), "длинный снимок попадает в историю"); B++;
       OpenClipboard(_hwnd); Pump(1500); EmptyClipboard(); SetClipboardData(13, Mem(U("после долгой блокировки " + Environment.ProcessId))); CloseClipboard(); Ok(Wait(B + 1), "буфер был заперт 1,5 с");
       var pr = Process.GetProcessesByName("FastClip").FirstOrDefault(x => x.Id != Environment.ProcessId); if (pr != null) o.AppendLine($"агент: private {pr.PrivateMemorySize64 >> 20} МБ, working set {pr.WorkingSet64 >> 20} МБ, CPU {pr.TotalProcessorTime.TotalMilliseconds:F0} мс");
       PostMessageW(a, Ipc.Quit, 0, 0);

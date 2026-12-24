@@ -115,14 +115,14 @@ public static unsafe class Clipboard
         return (path, same ? WindowText(foreground) : "");
     }
 
-    /// <summary>Снимок ShareX: заголовок снятого окна. Сама программа окна не показывает, а картинки ищутся только по заголовку.</summary>
+    /// <summary>Снимок ShareX или наш длинный: заголовок снятого окна. Сама программа окна не показывает, а картинки ищутся только по заголовку.</summary>
     public static string ShotTitle(RawClip r, nint foreground) =>
-        Path.GetFileName(r.AppPath).Equals("ShareX.exe", StringComparison.OrdinalIgnoreCase) && foreground != 0
+        Path.GetFileName(r.AppPath).ToLowerInvariant() is "sharex.exe" or "fastclip.exe" && foreground != 0
         && !r.Formats.ContainsKey("CF_UNICODETEXT") && !r.Formats.ContainsKey("CF_HDROP") ? WindowText(foreground) : "";
 
     // ---------- запись ----------
 
-    public static bool Write(nint hwnd, long clipId, IReadOnlyList<(uint format, byte[] data)> items)
+    public static bool Write(nint hwnd, long clipId, IReadOnlyList<(uint format, byte[] data)> items, bool own = true)
     {
         var all = new List<(uint f, nint h)>();
         void Add(uint f, ReadOnlySpan<byte> d)
@@ -136,8 +136,7 @@ public static unsafe class Clipboard
         try
         {
             foreach (var (f, d) in items) Add(f, d);
-            Add(Own, BitConverter.GetBytes(clipId));
-            Add(History, [0, 0, 0, 0]); Add(Cloud, [0, 0, 0, 0]); // старые записи не засоряют Win+V и не уходят в облако
+            if (own) { Add(Own, BitConverter.GetBytes(clipId)); Add(History, [0, 0, 0, 0]); Add(Cloud, [0, 0, 0, 0]); } // старые записи не засоряют Win+V и не уходят в облако
             int tries = 0;
             while (!(opened = OpenClipboard(hwnd))) { if (++tries > 40) return false; Thread.Sleep(20); }
             if (!EmptyClipboard()) return false;
