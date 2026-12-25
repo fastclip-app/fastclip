@@ -10,7 +10,7 @@ namespace FastClip;
 /// Фоновая программа: слушает буфер, владеет базой, держит значок и горячую клавишу, следит за окном.
 /// Потоки: главный (значок, клавиша, команды) · слушатель (только уведомления) · читатель (буфер) · писатель (разбор и база) · сжатие (черновики картинок).
 /// </summary>
-static unsafe class Program
+static unsafe partial class Program
 {
     static string _dir = "";
     static string[] _args = [];
@@ -31,6 +31,7 @@ static unsafe class Program
     [STAThread]
     static int Main(string[] args)
     {
+        if (args is ["--apply", var target, var from, var pidText, var logFile, .. var rest]) return Update.Apply(target, from, int.Parse(pidText), logFile, rest); // копия программы меняет файлы, пока сама она закрыта
         _args = args; _dir = Paths.Data(args);
         if (args.Contains("--quit")) // закрыть работающую копию и дождаться, пока она всё допишет
         {
@@ -61,7 +62,7 @@ static unsafe class Program
 
             // Всё нужное читаем до запуска потоков: дальше базой владеет только писатель
             long count = _store.Main.Long("SELECT count(*) FROM clips");
-            string key = _store.Get("hotkey"); bool first = key.Length == 0; if (!first) _hotkey = key; _paused = _store.Get("paused") == "1"; _muted = _store.Get("muted");
+            string key = _store.Get("hotkey"); bool first = key.Length == 0; if (!first) _hotkey = key; _paused = _store.Get("paused") == "1"; _muted = _store.Get("muted"); string news = BeginUpdates();
             _store.HandOff();
             _shell = MakeWindow(Ipc.AgentClass(_dir), &ShellProc, 0);
             _taskbarCreated = RegisterWindowMessageW("TaskbarCreated");
@@ -70,11 +71,12 @@ static unsafe class Program
             new Thread(Reader) { Name = "reader", IsBackground = true, Priority = ThreadPriority.Highest }.Start();
             new Thread(Listener) { Name = "listener", IsBackground = true, Priority = ThreadPriority.Highest }.Start();
             new Thread(Squeezer) { Name = "squeezer", IsBackground = true, Priority = ThreadPriority.BelowNormal }.Start(); SqueezeNow.Set(); // черновики прошлого запуска
-            Tray(0); if (first) PickKey(); else RegisterKey();
+            Tray(0); if (first) PickKey(); else RegisterKey(); if (news.Length > 0) Tray(1, news, "FastClip обновлён");
             if (!args.Contains("--no-ui")) StartUi();
             SetTimer(_shell, 1, 3_600_000, 0); // раз в час: резервная копия и очистка корзины
+            SetTimer(_shell, 3, 60_000, 0); // раз в минуту: пора ли проверить или поставить обновление
             Work.Add(Maintain);
-            Log.Write($"запуск, записей {count}");
+            Log.Write($"запуск, версия {Me}, записей {count}");
 
             while (GetMessageW(out var m, 0, 0, 0) > 0) { TranslateMessage(m); DispatchMessageW(m); }
             _exiting = true;
@@ -277,12 +279,12 @@ static unsafe class Program
         Tray(1);
     }
 
-    static void Tray(uint msg, string info = "")
+    static void Tray(uint msg, string info = "", string title = "FastClip запущен")
     {
         var d = new NOTIFYICONDATAW { Size = (uint)sizeof(NOTIFYICONDATAW), Hwnd = _shell, Id = 1, Flags = 1 | 2 | 4 | 0x80, Callback = WM_TRAY, Icon = _icon };
         string tip = _paused ? "FastClip: запись приостановлена" : _failed > 0 ? $"FastClip: не сохранено копий: {_failed}" : _keyOk ? "FastClip" : "FastClip: горячая клавиша занята другой программой";
         tip.AsSpan().CopyTo(new Span<char>(d.Tip, 127));
-        if (info.Length > 0) { d.Flags |= 0x10; info.AsSpan(0, Math.Min(255, info.Length)).CopyTo(new Span<char>(d.Info, 255)); "FastClip запущен".AsSpan().CopyTo(new Span<char>(d.InfoTitle, 63)); }
+        if (info.Length > 0) { d.Flags |= 0x10; info.AsSpan(0, Math.Min(255, info.Length)).CopyTo(new Span<char>(d.Info, 255)); title.AsSpan().CopyTo(new Span<char>(d.InfoTitle, 63)); }
         if (!Shell_NotifyIconW(msg, ref d) && msg == 0) SetTimer(_shell, 2, 2000, 0); // проводник ещё не запустился
         if (msg == 0) { d.Version = 4; Shell_NotifyIconW(4, ref d); }
     }
@@ -319,12 +321,14 @@ static unsafe class Program
 
     static void Setting(string key, string value)
     {
+        if (key == "update") { if (value == "check") Check(true); else if (value == "apply") ApplyUpdate(); return; } // команды, а не настройка
         Work.Add(() => { _store.Set(key, value); PostMessageW(_uiWnd, Ipc.Status, 0, 0); });
         switch (key)
         {
             case "hotkey": _hotkey = value; RegisterKey(); break; // этот код уже идёт в потоке окна
             case "muted": _muted = value; break;
             case "paused": _paused = value == "1"; Tray(1); break;
+            case "update.auto": _auto = value != "0"; break;
             case "autostart": Autostart = value == "1"; break;
         }
     }
@@ -343,7 +347,7 @@ static unsafe class Program
                     else if (ev == 0x7B) Menu((short)(w & 0xFFFF), (short)(w >> 16 & 0xFFFF));
                     return 0;
                 case WM_TIMER:
-                    if (w == 1) Work.Add(Maintain); else if (w == 2) { KillTimer(h, 2); Tray(0); }
+                    if (w == 1) Work.Add(Maintain); else if (w == 3) UpdateTick(); else if (w == 2) { KillTimer(h, 2); Tray(0); }
                     return 0;
                 case WM_COPYDATA:
                     var d = (COPYDATASTRUCT*)l;

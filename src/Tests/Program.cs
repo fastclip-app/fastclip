@@ -10,6 +10,7 @@ byte[] U16(string s) => Encoding.Unicode.GetBytes(s + "\0");
 RawClip Txt(string s, string app = @"C:\x\notepad.exe", string? html = null) { var r = new RawClip { AppPath = app, Title = "Окно" }; r.Formats["CF_UNICODETEXT"] = U16(s); if (html != null) r.Formats["HTML Format"] = Encoding.UTF8.GetBytes(html); return r; }
 
 if (args is ["desktop", var fcExe, var deskDir, var deskShots]) return Desktop.Run(fcExe, deskDir, deskShots);
+if (args is ["update", var uOld, var uOldV, var uNew, var uNewV]) return Updating.E2E(uOld, uOldV, uNew, uNewV);
 if (args is ["station", var agentExe]) return Station.Launch(agentExe);
 if (args is ["station-child", var sDir, var sLog]) return Station.Child(sDir, sLog);
 if (args is ["bench-shot", var shotDir]) { Bench.Shot(shotDir); return 0; }
@@ -87,6 +88,14 @@ Group("картинка из версии 1.0.0 узнаётся по старо
     using (var s = new Store(d4)) Ok(s.Get("oldhash") == id.ToString(), "граница старых записей не сдвигается");
     foreach (int n in new[] { 1, 3, 8, 9, 31, 64 }) { var b = new byte[n * 4]; Ok(Dib.AlphaRange(b) == (true, false), "альфа 0"); Array.Fill(b, (byte)255); Ok(Dib.AlphaRange(b) == (false, true), "альфа 255"); b[^1] = 7; Ok(Dib.AlphaRange(b) == (false, false), "альфа в последней точке"); }
     Directory.Delete(d4, true);
+});
+Group("обновление: загрузка, замена файлов, откат", () => { string d5 = dir + "-update"; Directory.CreateDirectory(d5); Updating.Run(d5, Ok); Directory.Delete(d5, true); });
+Group("дни для календаря", () => {
+    string d6 = dir + "-days"; using (var s = new Store(d6)) {
+        var at = new DateTime(2026, 3, 1, 23, 59, 0); var ids = new List<long>(); long Put(DateTime t) { var r = Txt("день " + t.ToString("O") + rnd.Next()); r.Time = new DateTimeOffset(t).ToUnixTimeMilliseconds(); long id = s.Add(Normalizer.Make(r)!).id; ids.Add(id); return id; }
+        Put(at); Put(at.AddSeconds(59)); Put(at.AddMinutes(1)); Put(at.AddDays(40)); Put(at.AddYears(1)); var d = s.Days([.. ids]);
+        Ok(d.Count == 4 && d[new(2026, 3, 1)] == 2 && d[new(2026, 3, 2)] == 1 && d[new(2026, 4, 10)] == 1 && d[new(2027, 3, 1)] == 1, "записи по дням, граница в полночь"); Ok(s.Days([ids[1], ids[3]]) is { Count: 2 } two && two[new(2026, 3, 1)] == 1, "только из найденных"); Ok(s.Days([]).Count == 0, "пусто"); }
+    Directory.Delete(d6, true);
 });
 Group("проверка и копия базы во время записи", () => {
     string d2 = dir + "-stress"; int bad = 0, runs = 0; string first = ""; bool stop = false;

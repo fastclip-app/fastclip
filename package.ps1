@@ -1,6 +1,7 @@
 ﻿# Выпуск: установщик и переносная версия в папке dist
-param([string]$Version = '1.0.0')
+param([string]$Version)
 $ErrorActionPreference = 'Stop'
+if (!$Version) { $Version = ([xml](Get-Content "$PSScriptRoot\src\Directory.Build.props")).Project.PropertyGroup.Version }
 $root = $PSScriptRoot; $dist = Join-Path $root 'dist'; $stage = Join-Path $dist 'stage'
 $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe", "$env:LOCALAPPDATA\Programs\Inno Setup 6\ISCC.exe" | ? { Test-Path $_ } | select -First 1
 if (!$iscc) { throw 'Нужен Inno Setup 6: https://jrsoftware.org/isinfo.php' }

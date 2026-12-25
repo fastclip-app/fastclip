@@ -16,13 +16,13 @@ public sealed partial class MainWindow : Window
 {
     const int W = 450, H = 730, MinW = 390, MinH = 360;
     readonly string _dir;
-    readonly Worker _db, _find;
+    readonly Worker _db, _find, _pics;
     readonly nint _hwnd; static nint _msg; static MainWindow _self = null!;
 
     // что показано: номера по возрастанию (новые в конце) или найденное по убыванию
     List<long> _base = []; List<long>? _hits;
     Filter _filter; string _query = ""; CancellationTokenSource _search = new();
-    readonly Dictionary<long, ClipRow> _cache = []; readonly HashSet<long> _asked = [];
+    readonly Dictionary<long, ClipRow> _cache = [];
     readonly Dictionary<long, BitmapImage> _thumbs = []; readonly Queue<long> _thumbAge = new();
     Dictionary<int, AppInfo> _apps = [];
     long _selected; int _selIndex; bool _ctrl, _visible; nint _target; long[] _undo = []; bool _undoHint; string _status = "", _shownNote = "";
@@ -38,7 +38,7 @@ public sealed partial class MainWindow : Window
 
     public MainWindow(string dir)
     {
-        _self = this; _dir = dir; _db = new(dir, "rows"); _find = new(dir, "search");
+        _self = this; _dir = dir; _db = new(dir, "rows"); _find = new(dir, "search"); _pics = new(dir, "thumbs");
         InitializeComponent();
         _hwnd = WinRT.Interop.WindowNative.GetWindowHandle(this);
         var pr = OverlappedPresenter.Create();
@@ -51,19 +51,19 @@ public sealed partial class MainWindow : Window
         AppWindow.MoveAndResize(new(-32000, -32000, W, H));
         MakeMessageWindow();
 
-        Rows.Fill = FillItem; Rows.Scrolled += SyncBar;
+        Rows.Fill = FillItem; Rows.Scrolled += () => { SyncBar(); SayBubble(); NeedRows(); };
         Bar.Scroll += (_, e) =>
         {
-            Rows.Update(Count, Rows.MaxFirst - (int)Math.Round(e.NewValue)); // список растёт вверх, а полоса считает сверху
+            Rows.DragTo(Rows.MaxFirst - e.NewValue); // список растёт вверх, а полоса считает сверху
             bool drag = e.ScrollEventType == Microsoft.UI.Xaml.Controls.Primitives.ScrollEventType.ThumbTrack;
-            Bubble.Visibility = drag && Count > 0 ? Visibility.Visible : Visibility.Collapsed;
-            if (drag && Count > 0 && _cache.TryGetValue(IdAt(Math.Min(Count - 1, Rows.FirstRow * Rows.Columns)), out var r)) BubbleText.Text = DateTimeOffset.FromUnixTimeMilliseconds(r.Time).LocalDateTime.ToString("d MMMM yyyy", Say.Ru);
+            Bubble.Visibility = drag && Count > 0 ? Visibility.Visible : Visibility.Collapsed; SayBubble();
         };
+        BackBar.Click += (_, _) => { GoBack(); Query.Focus(FocusState.Programmatic); };
         Hook(); Caption();
         Rows.SizeChanged += (_, _) => { if (Tiles && TileColumns != Rows.Columns) DispatcherQueue.TryEnqueue(() => { if (!Tiles) return; int sel = _selIndex; UseLayout(); Rows.Update(Count, 0); Select(sel); }); };
         Eye.Click += (_, _) => ToggleLook();
         Rows.RightTapped += (_, e) => { int i = Rows.IndexAt(e.GetPosition(Rows)); if (i >= 0) RowMenu(e.GetPosition(Rows)); };
-        Rows.PointerWheelChanged += (_, e) => { Rows.Update(Count, Rows.FirstRow + Math.Sign(e.GetCurrentPoint(Rows).Properties.MouseWheelDelta) * (Tiles ? 1 : 3)); e.Handled = true; };
+        Rows.PointerWheelChanged += (_, e) => { Wheel(e.GetCurrentPoint(Rows).Properties.MouseWheelDelta); e.Handled = true; };
         Rows.PointerPressed += (_, e) =>
         {
             var at = e.GetCurrentPoint(Rows); int i = Rows.IndexAt(at.Position);
@@ -71,7 +71,7 @@ public sealed partial class MainWindow : Window
                 if (GetAsyncKeyState(0x10) < 0) Extend(i); else if (GetAsyncKeyState(0x11) < 0) Toggle(i); else Select(i);
             Query.Focus(FocusState.Programmatic);
         };
-        ByApp.Click += (_, _) => AppsMenu(); ByDate.Click += (_, _) => PickDate();
+        ByApp.Click += (_, _) => AppsMenu(); ByDate.Click += (_, _) => Run(PickDate);
         ManyPaste.Click += (_, _) => Run(() => Paste(false)); ManyPin.Click += (_, _) => PinCurrent(); ManyDelete.Click += (_, _) => DeleteCurrent();
         Rows.DoubleTapped += (_, e) => { if (Rows.IndexAt(e.GetPosition(Rows)) >= 0) Run(() => Paste(false)); };
         Query.TextChanged += (_, _) => Run(() => Find(Query.Text));
@@ -102,6 +102,7 @@ public sealed partial class MainWindow : Window
         await Status();
         _place = Parse(_set["window"]); _max = _set["window"].EndsWith(",1"); SetLook(_set["preview"] == "1");
         nint agent = Ipc.Agent(_dir);
+        if (Bench) { await BenchScroll(); return; }
         if (agent != 0) PostMessageW(agent, Ipc.UiReady, 0, _msg);
         if (Shots) await TakeShots();
     }
@@ -111,9 +112,9 @@ public sealed partial class MainWindow : Window
     async Task Reload()
     {
         var f = _filter;
-        var (ids, apps) = await _db.Run(s => (new List<long>(s.Ids(f)), s.Apps().ToDictionary(a => a.Id)));
+        var (ids, apps, rows) = await _db.Run(s => { var all = new List<long>(s.Ids(f)); return (all, s.Apps().ToDictionary(a => a.Id), Some(s, all, 0)); });
         if (f != _filter) return;
-        _base = ids; _apps = apps; _cache.Clear(); _asked.Clear();
+        _base = ids; _apps = apps; _cache.Clear(); foreach (var r in rows) _cache[r.Id] = r;
         SayCount();
         if (_query.Length > 0) await Find(_query, true); else ShowList(true);
     }
@@ -137,9 +138,9 @@ public sealed partial class MainWindow : Window
     {
         q = q.Trim();
         if (q == _query && !force) return;
-        _query = q; _search.Cancel(); var stop = _search = new();
+        _query = q; _search.Cancel(); var stop = _search = new(); DropBack(); _whole = false;
         if (q.Length == 0) { _hits = null; ShowList(true); return; }
-        await Search(q, stop.Token);
+        await Search(q, stop.Token); if (!stop.IsCancellationRequested) _whole = true;
         if (_hits is { Count: 0 } && !stop.IsCancellationRequested && Layout.Swap(q) is { } other && other != q)
         {
             await Search(other, stop.Token);
@@ -164,7 +165,7 @@ public sealed partial class MainWindow : Window
         if (!stop.IsCancellationRequested) Foot.Text = Hint();
     }
 
-    void SetFilter(Filter f) { _filter = f; _hits = null; UseLayout(); PaintKinds(); Run(Reload); }
+    void SetFilter(Filter f) { DropBack(); _filter = f; _hits = null; UseLayout(); PaintKinds(); Run(Reload); }
     void PaintKinds()
     {
         for (int i = 0; i < KindList.Length; i++)
@@ -174,14 +175,14 @@ public sealed partial class MainWindow : Window
         }
     }
     int TileColumns => Math.Max(2, (int)(Math.Max(300, Rows.ActualWidth) / 130));
-    void UseLayout() { if (Tiles) Rows.Setup(98, TileColumns, () => new TileView()); else Rows.Setup(30, 1, () => new RowView()); }
+    void UseLayout() { if (Tiles) Rows.Setup(98, TileColumns, () => new TileView(NearClick)); else Rows.Setup(30, 1, () => new RowView(NearClick)); }
 
     void FillItem(FrameworkElement e, int i)
     {
         long id = IdAt(i); _cache.TryGetValue(id, out var r);
-        if (r is null) Ask(i);
+        if (r is null) NeedRows();
         bool sel = id == _selected; var thumb = r is { ImageBlob: not 0 } ? Thumb(r.ImageBlob) : null;
-        int n = i - Rows.FirstRow * Rows.Columns + 1; string num = n < 10 ? n.ToString() : "";
+        int n = Rows.Moving ? 100 : i - Rows.FirstRow * Rows.Columns + 1; string num = n < 10 ? n.ToString() : ""; // на ходу строки едут вместе с номерами, пересчёт после остановки
         bool mark = _marks.Contains(id);
         if (e is TileView t) { t.Fill(r, Res(sel || mark ? "Mark" : "Surface"), thumb, _ctrl ? num : ""); return; }
         string when = "", day = ""; bool edge = false;
@@ -193,47 +194,89 @@ public sealed partial class MainWindow : Window
             if (edge || n == 1) day = Say.Day(at);
             edge &= n > 1;
         }
-        ((RowView)e).Fill(r, when, day, edge, sel || mark ? Res("Selected") : null, sel || !mark ? 1 : 0.62, thumb, num, Res(_ctrl ? "Mark" : "Ink2"));
+        ((RowView)e).Fill(r, when, day, edge, sel || mark ? Res("Selected") : null, sel || !mark ? 1 : 0.62, thumb, num, Res(_ctrl ? "Mark" : "Ink2"), CanNear);
     }
 
-    /// <summary>Просит строки пачкой вокруг видимого места. Ответ перерисовывает список.</summary>
-    void Ask(int index)
+    static List<ClipRow> Some(Store s, List<long> ids, int at) { var l = new List<ClipRow>(); for (int i = at; i < Math.Min(ids.Count, at + 60); i++) if (s.Row(ids[ids.Count - 1 - i]) is { } r) l.Add(r); return l; }
+
+    /// <summary>Номера записей на экране и ещё столько-то с каждой стороны.</summary>
+    IEnumerable<long> Around(int more)
     {
-        var want = new List<long>();
-        for (int i = Math.Max(0, index - 30); i < Math.Min(Count, index + 60); i++) { long id = IdAt(i); if (!_cache.ContainsKey(id) && _asked.Add(id)) want.Add(id); }
-        if (want.Count == 0) return;
-        Run(async () =>
-        {
-            var rows = await _db.Run(s => want.Select(s.Row).OfType<ClipRow>().ToList());
-            if (_cache.Count > 5000) { _cache.Clear(); }
-            foreach (var r in rows) _cache[r.Id] = r;
-            foreach (long id in want) _asked.Remove(id);
-            Rows.Refresh();
-            if (rows.Exists(r => r.Id == _selected)) ShowPreview(Chosen);
-        });
+        int a = Rows.FirstRow * Rows.Columns, b = a + (Rows.VisibleRows + 1) * Rows.Columns;
+        for (int i = Math.Max(0, a - more); i < Math.Min(Count, b + more); i++) yield return IdAt(i);
     }
 
-    readonly HashSet<long> _thumbAsked = [];
+    // Строки подгружаются заранее. В работе всегда одна пачка, и собирается она в последний момент: при быстрой прокрутке проехавшие места не читаются
+    bool _rowsBusy; readonly HashSet<long> _gone = [];
+    void NeedRows() { if (!_rowsBusy && Count > 0) { _rowsBusy = true; Run(PumpRows); } }
+    async Task PumpRows()
+    {
+        try
+        {
+            while (true)
+            {
+                bool No(long id) => !_cache.ContainsKey(id) && !_gone.Contains(id);
+                if (!Around(60).Any(No)) return;
+                var see = Around(0).Where(No).ToHashSet(); var want = see.Count > 0 && Rows.Moving ? [.. see] : Around(140).Where(No).ToList();
+                var rows = await _db.Run(s => want.Select(s.Row).OfType<ClipRow>().ToList());
+                if (_cache.Count > 6000) { var keep = Around(500).Append(_selected).ToHashSet(); foreach (long id in _cache.Keys.Where(k => !keep.Contains(k)).ToList()) _cache.Remove(id); }
+                foreach (var r in rows) _cache[r.Id] = r;
+                if (rows.Count < want.Count) foreach (long id in want) if (!_cache.ContainsKey(id)) _gone.Add(id); // удалена, пока список старый
+                if (see.Count > 0) { Rows.Each(FillItem); SayBubble(); }
+                if (rows.Exists(r => r.Id == _selected)) ShowPreview(Chosen);
+            }
+        }
+        finally { _rowsBusy = false; }
+    }
+
+    // Миниатюры читает свой поток, чтобы строки их не ждали. Берутся только те, что на экране сейчас, затем соседние
+    readonly HashSet<long> _flying = [], _bare = []; int _picsBusy;
+    long PicKey(long blob) => Tiles ? blob : -blob; // для строки хватает маленькой картинки
     ImageSource? Thumb(long blob)
     {
-        if (_thumbs.TryGetValue(blob, out var b)) return b;
-        if (!_thumbAsked.Add(blob)) return null;
-        Run(async () =>
-        {
-            var d = await _db.Run(s => s.Thumb(blob));
-            if (d is null) return;
-            var bmp = new BitmapImage(); using var st = new InMemoryRandomAccessStream();
-            await st.WriteAsync(d.AsBuffer()); st.Seek(0); await bmp.SetSourceAsync(st);
-            _thumbs[blob] = bmp; _thumbAge.Enqueue(blob); _thumbAsked.Remove(blob);
-            if (_thumbAge.Count > 300) _thumbs.Remove(_thumbAge.Dequeue());
-            Rows.Refresh();
-        });
+        if (_thumbs.TryGetValue(PicKey(blob), out var b)) return b;
+        if (_picsBusy < 3 && !_bare.Contains(blob)) { _picsBusy++; DispatcherQueue.TryEnqueue(() => Run(PumpPics)); }
         return null;
     }
+    ClipRow? NextPic()
+    {
+        bool No(long id, out ClipRow? r) => _cache.TryGetValue(id, out r) && r.ImageBlob != 0 && !_thumbs.ContainsKey(PicKey(r.ImageBlob)) && !_flying.Contains(r.ImageBlob) && !_bare.Contains(r.ImageBlob);
+        foreach (long id in Around(0)) if (No(id, out var r)) return r;
+        if (!Rows.Moving) foreach (long id in Around(Rows.VisibleRows * Rows.Columns)) if (No(id, out var r)) return r;
+        return null;
+    }
+    async Task PumpPics()
+    {
+        try
+        {
+            while (NextPic() is { } r)
+            {
+                long blob = r.ImageBlob, key = PicKey(blob); bool small = !Tiles; _flying.Add(blob);
+                try
+                {
+                    if (await _pics.Run(s => s.Thumb(blob)) is not { } d) { _bare.Add(blob); continue; }
+                    var bmp = new BitmapImage(); if (small) { bmp.DecodePixelType = DecodePixelType.Logical; if (r.Width * 22 > r.Height * 32) bmp.DecodePixelHeight = 24; else bmp.DecodePixelWidth = 34; }
+                    using (var st = new InMemoryRandomAccessStream()) { await st.WriteAsync(d.AsBuffer()); st.Seek(0); try { await bmp.SetSourceAsync(st); } catch (COMException) { _bare.Add(blob); continue; } }
+                    if (_thumbs.TryAdd(key, bmp)) _thumbAge.Enqueue(key);
+                    if (_thumbAge.Count > 500) _thumbs.Remove(_thumbAge.Dequeue());
+                    if (small == !Tiles) Rows.Each((e, i) => { if (_cache.TryGetValue(IdAt(i), out var x) && x.ImageBlob == blob) { if (e is TileView t) t.Picture(bmp); else ((RowView)e).Picture(bmp); } });
+                }
+                finally { _flying.Remove(blob); }
+            }
+        }
+        finally { _picsBusy--; }
+    }
+
+    void SayBubble()
+    {
+        if (Bubble.Visibility == Visibility.Visible && Count > 0 && _cache.TryGetValue(IdAt(Math.Min(Count - 1, Rows.FirstRow * Rows.Columns)), out var r)) BubbleText.Text = DateTimeOffset.FromUnixTimeMilliseconds(r.Time).LocalDateTime.ToString("d MMMM yyyy", Say.Ru);
+    }
+
+    void Wheel(int delta) => Rows.Nudge(delta / 120.0 * (Tiles ? 1 : 3));
 
     void SyncBar()
     {
-        Bar.Maximum = Rows.MaxFirst; Bar.ViewportSize = Rows.VisibleRows; Bar.LargeChange = Rows.VisibleRows; Bar.SmallChange = 1; Bar.Value = Rows.MaxFirst - Rows.FirstRow;
+        Bar.Maximum = Rows.MaxFirst; Bar.ViewportSize = Rows.VisibleRows; Bar.LargeChange = Rows.VisibleRows; Bar.SmallChange = 1; Bar.Value = Rows.MaxFirst - Rows.Position;
         Bar.Visibility = Rows.MaxFirst > 0 ? Visibility.Visible : Visibility.Collapsed;
     }
 
@@ -332,6 +375,7 @@ public sealed partial class MainWindow : Window
         if (!many) m.Items.Add(Item("Вставить без оформления", "Shift+Enter", () => Run(() => Paste(true))));
         m.Items.Add(Item(many ? "Скопировать вместе" : "Скопировать", "Ctrl+C", () => Run(async () => { if (await Put(false)) Park(); })));
         if (!many) m.Items.Add(Item(OpenName(r), "", () => Run(OpenCurrent)));
+        if (!many && CanNear) m.Items.Add(Item("Показать рядом", "Ctrl+J", () => NearClick(r.Id)));
         m.Items.Add(new MenuFlyoutSeparator());
         if (!_filter.Deleted) m.Items.Add(Item(!many && r.Pinned ? "Убрать из избранного" : "В избранное", "Ctrl+P", PinCurrent));
         if (!many && !_filter.Deleted && _filter.App == 0 && _apps.GetValueOrDefault(r.App) is { Name.Length: > 0 } app) m.Items.Add(Item($"Только из «{app.Name}»", "", () => SetFilter(_filter with { App = r.App })));
@@ -349,12 +393,13 @@ public sealed partial class MainWindow : Window
         m.ShowAt(ByApp);
     }
 
-    void PickDate()
+    async Task PickDate()
     {
-        var c = new CalendarView { FirstDayOfWeek = Windows.Globalization.DayOfWeek.Monday, MaxDate = DateTimeOffset.Now, SelectionMode = CalendarViewSelectionMode.Single };
-        var f = new Flyout { Content = c };
-        c.SelectedDatesChanged += (_, e) => { if (e.AddedDates.Count == 0) return; var d = e.AddedDates[0]; f.Hide(); Run(() => GoTo(d)); };
-        f.ShowAt(ByDate);
+        if (Count == 0) return;
+        long[] ids = [.. _hits ?? _base]; if (_hits is not null) Array.Reverse(ids);
+        var now = Chosen is { } r ? DateTimeOffset.FromUnixTimeMilliseconds(r.Time).LocalDateTime.Date : DateTime.Today;
+        var picker = new DayPicker(Res, ByDate.Style, now, d => Run(() => GoTo(new DateTimeOffset(d)))); picker.ShowAt(ByDate);
+        picker.Days(await _db.Run(s => s.Days(ids)));
     }
 
     /// <summary>Показывает последнюю запись выбранного дня, а если его нет — ближайшую до него.</summary>
@@ -365,6 +410,38 @@ public sealed partial class MainWindow : Window
         int at = await _db.Run(s => s.IndexAt(ids, end));
         if (Count != ids.Length || Count == 0) return;
         int i = Count - 1 - at; Rows.Update(Count, i / Rows.Columns); Select(i); Query.Focus(FocusState.Programmatic);
+    }
+
+    // ---------- «Рядом»: найденная запись среди соседей по времени ----------
+
+    sealed record Back(Filter Filter, string Query, List<long>? Hits, List<long> Base, int Index, int First, bool Whole);
+    Back? _back; bool _whole;
+    bool CanNear => _back is null && !_filter.Deleted && (_hits is not null || _filter != default);
+    void NearClick(long id) => Run(() => ShowNear(id));
+
+    async Task ShowNear(long id)
+    {
+        if (!CanNear) return;
+        var b = new Back(_filter, _query, _hits, _base, (_hits is { } h ? h.IndexOf(id) : _base.Count - 1 - _base.BinarySearch(id)), Rows.FirstRow, _whole); bool tiles = Tiles;
+        var ids = await _db.Run(s => new List<long>(s.Ids(default))); int at = ids.BinarySearch(id);
+        if (at < 0) { Note("Этой записи в истории уже нет"); return; }
+        if (b.Query != _query || b.Filter != _filter) return; // пока читали, человек занялся другим
+        _search.Cancel(); _filter = default; _query = ""; _hits = null; _base = ids; _back = b; Query.Text = "";
+        if (tiles) UseLayout(); PaintKinds(); SayCount();
+        string name = KindList.FirstOrDefault(k => k.Item2 == b.Filter with { App = 0 }).Item1; if (b.Filter.App != 0 && _apps.TryGetValue(b.Filter.App, out var app)) name = app.Name;
+        BackText.Text = b.Query.Length > 0 ? $"Назад к поиску «{b.Query}»" : $"Назад: {name}"; BackBar.Visibility = Visibility.Visible; Empty.Visibility = Visibility.Collapsed; Root.UpdateLayout();
+        int i = Count - 1 - at; Rows.Update(Count, i - Rows.VisibleRows / 2); Select(i); Query.Focus(FocusState.Programmatic);
+    }
+
+    void DropBack() { _back = null; BackBar.Visibility = Visibility.Collapsed; }
+
+    void GoBack()
+    {
+        if (_back is not { } b) return;
+        DropBack(); _filter = b.Filter; _query = b.Query; _hits = b.Hits; _base = b.Base; _whole = b.Whole; Query.Text = b.Query; Query.SelectionStart = b.Query.Length;
+        if (Tiles) UseLayout(); PaintKinds(); SayCount(); Root.UpdateLayout();
+        Rows.Update(Count, b.First); if (Count > 0) Select(Math.Max(0, b.Index)); Rows.Refresh();
+        Run(b.Hits is not null && !b.Whole ? () => Find(b.Query, true) : Soft);
     }
 
     static Pixels Premultiply(Pixels p)
@@ -397,7 +474,8 @@ public sealed partial class MainWindow : Window
         switch (key)
         {
             case VirtualKey.A when ctrl && Query.SelectionLength == Query.Text.Length: MarkAll(); return true; // первый Ctrl+A выделяет текст поиска, второй — все записи
-            case VirtualKey.G when ctrl: PickDate(); return true;
+            case VirtualKey.G when ctrl: Run(PickDate); return true;
+            case VirtualKey.J when ctrl: if (_selected != 0) Run(() => ShowNear(_selected)); return true;
             // номера растут вверх и влево: свежее внизу справа
             case VirtualKey.Up: Go(_selIndex + col); return true;
             case VirtualKey.Down: Go(_selIndex - col); return true;
@@ -409,7 +487,7 @@ public sealed partial class MainWindow : Window
             case VirtualKey.End when ctrl: Go(0); return true;
             case VirtualKey.Home when ctrl: Go(Count - 1); return true;
             case VirtualKey.Enter: Run(() => Paste(shift)); return true;
-            case VirtualKey.Escape: if (_marks.Count > 0) Select(_selIndex); else if (Query.Text.Length > 0) Query.Text = ""; else Park(); return true;
+            case VirtualKey.Escape: if (_marks.Count > 0) Select(_selIndex); else if (_back is not null) GoBack(); else if (Query.Text.Length > 0) Query.Text = ""; else Park(); return true;
             case VirtualKey.Control: if (!_ctrl) { _ctrl = true; Rows.Refresh(); } return false;
             case VirtualKey.Tab when ctrl: int now = Array.FindIndex(KindList, k => k.Item2 == _filter with { App = 0 }); SetFilter(KindList[(now + (shift ? KindList.Length - 1 : 1)) % KindList.Length].Item2 with { App = _filter.App }); return true;
             case VirtualKey.C when ctrl && (_marks.Count > 0 || Query.SelectionLength == 0) && TextBody.SelectedText.Length == 0: Run(async () => { if (await Put(false)) Park(); }); return true;
@@ -438,7 +516,7 @@ public sealed partial class MainWindow : Window
         var ids = Targets; bool back = _filter.Deleted;
         if (!Act(back ? Ipc.Undelete : Ipc.Delete, ids)) return;
         var gone = new HashSet<long>(ids); int at = _marks.Count > 0 ? Math.Min(_selIndex, _anchor) : _selIndex;
-        _base.RemoveAll(gone.Contains); _hits?.RemoveAll(gone.Contains); _marks.Clear(); _selIndex = at;
+        _base.RemoveAll(gone.Contains); _hits?.RemoveAll(gone.Contains); _back?.Base.RemoveAll(gone.Contains); _back?.Hits?.RemoveAll(gone.Contains); _marks.Clear(); _selIndex = at;
         if (back) Note("Возвращено: " + ids.Length.ToString("N0", Say.Ru)); else { _undo = ids; _undoHint = true; }
         ShowList(false); SayCount();
         if (!back) Run(async () => { await Task.Delay(8000); if (_undo == ids) { _undoHint = false; Foot.Text = Hint(); } });
@@ -595,11 +673,11 @@ public sealed partial class MainWindow : Window
         SetWindowPos(_hwnd, 0, -32000, -32000, 0, 0, 1 | 4 | 0x10);  // NOSIZE | NOZORDER | NOACTIVATE
         AppWindow.IsShownInSwitchers = false;
         ShowWindow(_hwnd, 8);                                        // SHOWNA: XAML продолжает рисовать
-        _undo = []; _undoHint = _ctrl = false; _shownNote = "";
+        _undo = []; _undoHint = _ctrl = false; _shownNote = ""; bool near = _back is not null; DropBack();
         if (Options.Visibility == Visibility.Visible) ToggleOptions();
         Picture.Source = null;
         if (Query.Text.Length > 0) Query.Text = "";
-        if (_filter != default) SetFilter(default); else if (Count > 0) Select(0);
+        if (_filter != default) SetFilter(default); else if (Count > 0) { if (near) Rows.Update(Count, 0); Select(0); }
     }
 
     async Task ShowUp(nint from)
@@ -670,9 +748,10 @@ public sealed partial class MainWindow : Window
     async Task Soft()
     {
         int top = Rows.FirstRow, sel = _selIndex; var f = _filter;
-        var (ids, apps) = await _db.Run(s => (new List<long>(s.Ids(f)), s.Apps().ToDictionary(a => a.Id)));
+        int at = top * Rows.Columns; var seen = _hits is null ? null : Around(0).ToArray();
+        var (ids, apps, rows) = await _db.Run(s => { var all = new List<long>(s.Ids(f)); return (all, s.Apps().ToDictionary(a => a.Id), seen is null ? Some(s, all, at) : seen.Select(s.Row).OfType<ClipRow>().ToList()); });
         if (f != _filter) return;
-        _base = ids; _apps = apps; _cache.Clear(); _asked.Clear(); SayCount();
+        _base = ids; _apps = apps; _cache.Clear(); foreach (var r in rows) _cache[r.Id] = r; SayCount();
         Rows.Update(Count, top); if (_hits is null) { _selIndex = sel; ShowList(false); }
     }
 
@@ -681,7 +760,7 @@ public sealed partial class MainWindow : Window
     Dictionary<string, string> _set = [];
     async Task Status()
     {
-        _set = await _db.Run(s => new[] { "hotkey", "hotkey.ok", "paused", "muted", "window", "preview" }.ToDictionary(k => k, k => s.Get(k)));
+        _set = await _db.Run(s => new[] { "hotkey", "hotkey.ok", "paused", "muted", "window", "preview", "update.auto", "update.state" }.ToDictionary(k => k, k => s.Get(k)));
         _status = _set["paused"] == "1" ? "Запись приостановлена: новые копии не сохраняются" : "";
         Foot.Text = Hint();
         if (Options.Visibility == Visibility.Visible) BuildOptions();
@@ -716,9 +795,19 @@ public sealed partial class MainWindow : Window
         if (Chosen is { } r && _apps.GetValueOrDefault(r.App) is { Path.Length: > 0 } app && !muted.Split('|').Contains(Path.GetFileName(app.Path), StringComparer.OrdinalIgnoreCase))
             Line($"Не сохранять из «{app.Name}»", "Программа выбранной записи. Менеджеры паролей обычно исключают себя сами", B("Не сохранять", () => Send("muted", (muted + "|" + Path.GetFileName(app.Path)).Trim('|'))));
         foreach (var m in muted.Split('|', StringSplitOptions.RemoveEmptyEntries)) Line(m, "Копии из этой программы не сохраняются", B("Снова сохранять", () => Send("muted", string.Join('|', muted.Split('|').Where(x => x != m)))));
+        string[] up = (_set.GetValueOrDefault("update.state") ?? "").Split('|', 2); string what = up.Length > 1 ? up[1] : "";
+        var (about, press) = up[0] switch
+        {
+            "checking" => ("Проверяю, есть ли новая…", (Button?)null), "loading" => ($"Загружаю версию {what}…", null), "latest" => ("Это последняя версия", B("Проверить", () => Send("update", "check"))),
+            "ready" => ($"Версия {what} загружена" + (_set.GetValueOrDefault("update.auto") != "0" ? ". Поставится сама, когда вы отойдёте от компьютера" : ""), B("Обновить сейчас", () => Send("update", "apply"))),
+            "manual" => ($"Есть версия {what}, но папка программы закрыта для записи", B("Скачать", () => { System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(FastClip.Update.Home + "/latest") { UseShellExecute = true }); Park(); })),
+            "error" => ("Не получилось обновить: " + what, B("Проверить", () => Send("update", "check"))), _ => ("", B("Проверить", () => Send("update", "check"))),
+        };
+        Line("Версия " + FastClip.Update.Of(typeof(MainWindow).Assembly), about, press ?? new Button { Content = "Подождите", MinWidth = 104, IsEnabled = false, VerticalAlignment = VerticalAlignment.Top });
+        Line("Обновлять автоматически", "Раз в день программа узнаёт на GitHub номер последней версии. Больше она в сеть не выходит", Sw(_set.GetValueOrDefault("update.auto") != "0", v => Send("update.auto", v ? "1" : "0")));
         long size = 0; try { size = new DirectoryInfo(_dir).EnumerateFiles().Sum(f => f.Length); } catch (IOException) { }
         Line("Папка истории", $"{_dir}\nЗанимает {Say.Bytes(size)}", B("Открыть папку", () => { System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("explorer.exe", $"\"{_dir}\"") { UseShellExecute = false }); Park(); }));
-        o.Add(new TextBlock { FontSize = 12.5, LineHeight = 20, TextWrapping = TextWrapping.Wrap, Foreground = Res("Ink2"), Text = "Enter — вставить, Shift+Enter — без оформления\nCtrl+1…9 — вставить по номеру, Ctrl+C — только скопировать\nCtrl+P — в избранное, Del — удалить, Ctrl+Z — вернуть\nShift и Ctrl со щелчком, Shift+стрелки, Ctrl+A — выделить несколько\nCtrl+G — перейти к дате\nCtrl+Tab — следующий раздел, F3 — просмотр\nОкно запоминает место и размер" });
+        o.Add(new TextBlock { FontSize = 12.5, LineHeight = 20, TextWrapping = TextWrapping.Wrap, Foreground = Res("Ink2"), Text = "Enter — вставить, Shift+Enter — без оформления\nCtrl+1…9 — вставить по номеру, Ctrl+C — только скопировать\nCtrl+P — в избранное, Del — удалить, Ctrl+Z — вернуть\nShift и Ctrl со щелчком, Shift+стрелки, Ctrl+A — выделить несколько\nCtrl+G — перейти к дате, Ctrl+J — что было рядом с найденным\nCtrl+Tab — следующий раздел, F3 — просмотр\nОкно запоминает место и размер" });
     }
 
     static string HotkeyName(string v)
@@ -739,14 +828,59 @@ public sealed partial class MainWindow : Window
 
     // ---------- снимки для проверки: окно остаётся невидимым ----------
 
-    static bool Shots => Program.Args.Contains("--shots");
+    static bool Bench => Program.Args.Contains("--bench");
+    static bool Shots => Program.Args.Contains("--shots") || Bench;
+
+    /// <summary>Замер прокрутки на настоящей истории: только чтение, окно невидимо, в файл попадают одни числа.</summary>
+    async Task BenchScroll()
+    {
+        string to = Program.Args[Array.IndexOf(Program.Args, "--bench") + 1]; var text = new System.Text.StringBuilder();
+        (int rows, int thumbs) Missing()
+        {
+            int a = 0, b = 0;
+            for (int i = Rows.FirstRow * Rows.Columns; i < Math.Min(Count, (Rows.FirstRow + Rows.VisibleRows) * Rows.Columns); i++) if (!_cache.TryGetValue(IdAt(i), out var r)) a++; else if (r.ImageBlob != 0 && !_thumbs.ContainsKey(PicKey(r.ImageBlob)) && !_bare.Contains(r.ImageBlob)) b++;
+            return (a, b);
+        }
+        async Task<double> Ready(int limit = 20000) { var w = System.Diagnostics.Stopwatch.StartNew(); while (Missing() != (0, 0) && w.ElapsedMilliseconds < limit) await Task.Delay(5); return w.Elapsed.TotalMilliseconds; }
+        async Task Drive(string name, int frames, int start, Action<int> step)
+        {
+            Rows.Update(Count, start); await Ready(); await Task.Delay(400);
+            var gap = new List<double>(); var cost = new List<double>(); int n = 0, blank = 0, bare = 0; double last = 0; var w = System.Diagnostics.Stopwatch.StartNew(); var end = new TaskCompletionSource();
+            void Tick(object? s, object e)
+            {
+                double now = w.Elapsed.TotalMilliseconds; if (n > 0) gap.Add(now - last); last = now;
+                var (a, b) = Missing(); if (a > 0) blank++; if (b > 0) bare++;
+                if (n++ == frames) { CompositionTarget.Rendering -= Tick; end.SetResult(); return; }
+                double t = w.Elapsed.TotalMilliseconds; step(n); cost.Add(w.Elapsed.TotalMilliseconds - t);
+            }
+            CompositionTarget.Rendering += Tick; await end.Task; double ready = await Ready(); gap.Sort(); cost.Sort();
+            double P(List<double> l, double q) => l[(int)Math.Min(l.Count - 1, l.Count * q)];
+            text.AppendLine($"{name}: кадр p50 {P(gap, .5):F1} p95 {P(gap, .95):F1} max {gap[^1]:F1} мс; работа на шаг p50 {P(cost, .5):F2} p95 {P(cost, .95):F2} мс; кадров с пустыми строками {blank}, без миниатюр {bare} из {frames}; после остановки готово через {ready:F0} мс");
+        }
+        try
+        {
+            AppWindow.IsShownInSwitchers = true; SetWindowPos(_hwnd, 0, -32000, -32000, W, H, 4 | 0x10 | 0x20); await Task.Delay(2500);
+            text.AppendLine($"записей {Count}, строк на экране {Rows.VisibleRows}");
+            int far = Count / 3;
+            await Drive("покой", 120, far, n => { });
+            await Drive("колесо", 240, far, n => { if (n % 3 == 0) Wheel(120); });
+            await Drive("колесо быстро", 240, far + 3000, n => Wheel(120));
+            await Drive("полоса", 120, 0, n => Rows.DragTo((double)Rows.MaxFirst * n / 120));
+            SetFilter(new(ClipKind.Image)); await Task.Delay(1500); text.AppendLine($"фото {Count}, колонок {Rows.Columns}");
+            await Drive("фото, колесо", 240, Rows.MaxFirst / 3, n => { if (n % 3 == 0) Wheel(120); });
+            await Drive("фото, полоса", 120, 0, n => Rows.DragTo((double)Rows.MaxFirst * n / 120));
+            text.AppendLine($"память {System.Diagnostics.Process.GetCurrentProcess().PrivateMemorySize64 >> 20} МБ");
+        }
+        catch (Exception e) { text.AppendLine(e.ToString()); }
+        File.WriteAllText(to, text.ToString()); Environment.Exit(0);
+    }
     async Task TakeShots()
     {
         string dir = Program.Args[Array.IndexOf(Program.Args, "--shots") + 1]; Directory.CreateDirectory(dir);
-        async Task Snap(string name)
+        async Task Snap(string name, UIElement? what = null)
         {
             await Task.Delay(700);
-            var rt = new RenderTargetBitmap(); await rt.RenderAsync(Root);
+            var rt = new RenderTargetBitmap(); await rt.RenderAsync(what ?? Root);
             var px = (await rt.GetPixelsAsync()).ToArray();
             File.WriteAllBytes(Path.Combine(dir, name + ".png"), Wic.Encode(new(rt.PixelWidth, rt.PixelHeight, px, false), false));
         }
@@ -758,7 +892,12 @@ public sealed partial class MainWindow : Window
             for (int i = 0; i < 5; i++) Command(VirtualKey.Up, false, false); SetLook(true); Root.UpdateLayout(); Select(1); await Snap("2-look"); SetLook(false); Root.UpdateLayout();
             Extend(6); await Snap("2-many"); Select(0); await GoTo(DateTimeOffset.Now.AddDays(-20)); await Snap("2-date"); SetFilter(new(ClipKind.Image)); await Snap("3-photos");
             SetFilter(default); await Task.Delay(300); Query.Text = Program.Args.Contains("--q") ? Program.Args[Array.IndexOf(Program.Args, "--q") + 1] : "clip"; await Snap("4-search");
-            Query.Text = "жъщжъщ"; await Snap("5-nothing"); Query.Text = "";
+            Select(3); await Snap("4-search-near");
+            // нажатия попадают туда, где строка видна: элементы сдвинуты без раскладки, и на полпути прокрутки тоже
+            string hit = ""; void Hit(string when) { int bad = 0; double h = Rows.RowHeight; Rows.Each((e, i) => { double y = e.TransformToVisual(Rows).TransformPoint(new(0, 0)).Y + h / 2; if (y > 1 && y < Rows.ActualHeight - 1 && Rows.IndexAt(new(50, y)) != i) bad++; if (y > h && i == 3 && when == "стоя") { var p = Rows.TransformToVisual(null).TransformPoint(new(Rows.ActualWidth - 75, y)); if (!VisualTreeHelper.FindElementsInHostCoordinates(p, Root).Any(x => x is Button)) bad += 100; } }); hit += $"{when}: промахов {bad}; "; }
+            Hit("стоя"); Rows.Nudge(40); await Task.Delay(60); Hit("на ходу " + Rows.Position.ToString("F2")); await Task.Delay(900); Hit("после " + Rows.Position); Rows.Update(Count, 0); Select(3); File.WriteAllText(Path.Combine(dir, "hit.txt"), hit); await ShowNear(IdAt(3)); await Snap("4-near"); GoBack(); await Snap("4-back");
+            Query.Text = "жъщжъщ"; await Snap("5-nothing"); Query.Text = ""; await Task.Delay(300);
+            var cal = new DayPicker(Res, ByDate.Style, DateTime.Today, _ => { }); cal.ShowAt(ByDate); cal.Days(await _db.Run(s => s.Days([.. _base]))); cal.Panel.Background = Res("Surface"); await Snap("9-calendar", cal.Panel); cal.Hide();
             Rows.Update(Count, Count / 2); await Snap("6-middle");
             ToggleOptions(); await Snap("7-options"); ToggleOptions();
             Root.RequestedTheme = Root.ActualTheme == ElementTheme.Dark ? ElementTheme.Light : ElementTheme.Dark; PaintKinds(); await Snap("8-other-theme");

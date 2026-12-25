@@ -2,6 +2,7 @@
   <Border x:Name="Frame" Margin="3" CornerRadius="7" BorderThickness="2" Background="{ThemeResource Chip}">
     <Grid CornerRadius="5"><Image x:Name="Pic" Stretch="UniformToFill" HorizontalAlignment="Center" VerticalAlignment="Center"/>
       <Border VerticalAlignment="Bottom" HorizontalAlignment="Left" Background="#99000000" CornerRadius="4" Margin="5" Padding="5,1,5,2"><TextBlock x:Name="Note" FontSize="11" Foreground="White"/></Border>
+      <Button x:Name="Near" Style="{StaticResource Quiet}" IsTabStop="False" Visibility="Collapsed" Padding="7,1,8,2" Margin="5" CornerRadius="5" Background="#CC000000" HorizontalAlignment="Left" VerticalAlignment="Top" AutomationProperties.Name="Показать рядом" ToolTipService.ToolTip="Что копировали до и после (Ctrl+J)"><TextBlock Text="Рядом" FontSize="11.5" Foreground="White"/></Button>
       <FontIcon x:Name="Star" Glyph="&#xE735;" FontSize="13" Foreground="#FFC83D" HorizontalAlignment="Right" VerticalAlignment="Top" Margin="6" Visibility="Collapsed"/></Grid>
   </Border>
 </UserControl>

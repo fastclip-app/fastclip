@@ -9,6 +9,7 @@
     <Border x:Name="Box" Grid.Column="1" Width="32" Height="22" CornerRadius="4" Background="{ThemeResource Chip}" Visibility="Collapsed"><Image x:Name="Pic" Stretch="UniformToFill" HorizontalAlignment="Center" VerticalAlignment="Center"/></Border>
     <TextBlock x:Name="Body" Grid.Column="2" Margin="4,0,8,1" VerticalAlignment="Center" FontSize="13.5" MaxLines="1" TextTrimming="CharacterEllipsis" Foreground="{ThemeResource Ink}"/>
     <StackPanel Grid.Column="3" Orientation="Horizontal" Margin="0,0,9,1" Spacing="6" VerticalAlignment="Center">
+      <Button x:Name="Near" Style="{StaticResource Quiet}" IsTabStop="False" Visibility="Collapsed" Padding="7,1,8,2" CornerRadius="5" Background="{ThemeResource Chip}" AutomationProperties.Name="Показать рядом" ToolTipService.ToolTip="Что копировали до и после (Ctrl+J)"><StackPanel Orientation="Horizontal" Spacing="4"><FontIcon Glyph="&#xE81C;" FontSize="11" Foreground="{ThemeResource Mark}"/><TextBlock Text="Рядом" FontSize="11.5" Foreground="{ThemeResource Mark}"/></StackPanel></Button>
       <FontIcon x:Name="Star" Glyph="&#xE735;" FontSize="10.5" Foreground="#E5A50A" Visibility="Collapsed"/>
       <TextBlock x:Name="Day" FontSize="12" Foreground="{ThemeResource Ink}" VerticalAlignment="Center" Visibility="Collapsed"/>
       <TextBlock x:Name="When" FontSize="12" Foreground="{ThemeResource Ink2}" VerticalAlignment="Center"/>

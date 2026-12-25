@@ -9,10 +9,12 @@
       <StackPanel x:Name="Kinds" Orientation="Horizontal" VerticalAlignment="Center" Margin="8,2,0,0" Spacing="1"><Button x:Name="K0" Style="{StaticResource Quiet}" IsTabStop="False"/><Button x:Name="K1" Style="{StaticResource Quiet}" IsTabStop="False"/><Button x:Name="K2" Style="{StaticResource Quiet}" IsTabStop="False"/><Button x:Name="K3" Style="{StaticResource Quiet}" IsTabStop="False"/><Button x:Name="K4" Style="{StaticResource Quiet}" IsTabStop="False"/><Button x:Name="K5" Style="{StaticResource Quiet}" IsTabStop="False"/></StackPanel>
     </Grid>
     <Grid x:Name="Middle" Grid.Row="1">
-      <l:RowsPanel x:Name="Rows" Background="Transparent" Margin="8,2,14,0" AutomationProperties.Name="История"/>
-      <ScrollBar x:Name="Bar" Orientation="Vertical" HorizontalAlignment="Right" IndicatorMode="MouseIndicator" IsTabStop="False" Margin="0,2,5,2"/>
-      <Border x:Name="Bubble" HorizontalAlignment="Right" VerticalAlignment="Center" Margin="0,0,26,0" Padding="12,6,12,7" CornerRadius="8" Background="{ThemeResource Mark}" Visibility="Collapsed"><TextBlock x:Name="BubbleText" Foreground="White" FontSize="13"/></Border>
-      <TextBlock x:Name="Empty" TextWrapping="Wrap" TextAlignment="Center" MaxWidth="300" HorizontalAlignment="Center" VerticalAlignment="Center" Foreground="{ThemeResource Ink2}" FontSize="14" Visibility="Collapsed"/>
+      <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/></Grid.RowDefinitions>
+      <Button x:Name="BackBar" Style="{StaticResource Quiet}" IsTabStop="False" HorizontalAlignment="Stretch" HorizontalContentAlignment="Left" Margin="10,2,14,4" Padding="10,5,10,6" CornerRadius="7" Background="{ThemeResource Selected}" Visibility="Collapsed" ToolTipService.ToolTip="Вернуться (Esc)"><StackPanel Orientation="Horizontal" Spacing="8"><FontIcon Glyph="&#xE72B;" FontSize="12" Foreground="{ThemeResource Mark}"/><TextBlock x:Name="BackText" FontSize="12.5" Foreground="{ThemeResource Ink}" TextTrimming="CharacterEllipsis"/></StackPanel></Button>
+      <l:RowsPanel x:Name="Rows" Grid.Row="1" Background="Transparent" Margin="8,2,14,0" AutomationProperties.Name="История"/>
+      <ScrollBar x:Name="Bar" Grid.Row="1" Orientation="Vertical" HorizontalAlignment="Right" IndicatorMode="MouseIndicator" IsTabStop="False" Margin="0,2,5,2"/>
+      <Border x:Name="Bubble" Grid.Row="1" HorizontalAlignment="Right" VerticalAlignment="Center" Margin="0,0,26,0" Padding="12,6,12,7" CornerRadius="8" Background="{ThemeResource Mark}" Visibility="Collapsed"><TextBlock x:Name="BubbleText" Foreground="White" FontSize="13"/></Border>
+      <TextBlock x:Name="Empty" Grid.Row="1" TextWrapping="Wrap" TextAlignment="Center" MaxWidth="300" HorizontalAlignment="Center" VerticalAlignment="Center" Foreground="{ThemeResource Ink2}" FontSize="14" Visibility="Collapsed"/>
     </Grid>
     <Grid x:Name="Look" Grid.Row="2" Height="252" Margin="10,6,10,0" CornerRadius="10" Background="{ThemeResource Pane}" BorderBrush="{ThemeResource Line}" BorderThickness="1" Visibility="Collapsed">
       <Grid.RowDefinitions><RowDefinition Height="*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>

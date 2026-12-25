@@ -4,6 +4,6 @@
     <AssemblyName>FastClip</AssemblyName><RootNamespace>FastClip</RootNamespace><Nullable>enable</Nullable><ImplicitUsings>enable</ImplicitUsings><AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <PublishAot>true</PublishAot><OptimizationPreference>Speed</OptimizationPreference><DisableRuntimeMarshalling>true</DisableRuntimeMarshalling>
     <ApplicationIcon>..\..\assets\FastClip.ico</ApplicationIcon><ApplicationManifest>..\app.manifest</ApplicationManifest>
-    <DebugType>none</DebugType><Version>1.0.0</Version><Product>FastClip</Product><AssemblyTitle>FastClip</AssemblyTitle></PropertyGroup>
+    <DebugType>none</DebugType><Product>FastClip</Product><AssemblyTitle>FastClip</AssemblyTitle></PropertyGroup>
   <ItemGroup><ProjectReference Include="..\Core\FastClip.Core.csproj" /></ItemGroup>
 </Project>

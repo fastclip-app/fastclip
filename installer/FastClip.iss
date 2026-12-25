@@ -43,10 +43,10 @@ Source: "..\dist\stage\*"; DestDir: "{app}"; Flags: recursesubdirs ignoreversion
 
 [Icons]
 Name: "{autoprograms}\FastClip"; Filename: "{app}\FastClip.exe"
-Name: "{autodesktop}\FastClip"; Filename: "{app}\FastClip.exe"; Tasks: desktopicon
+Name: "{autodesktop}\FastClip"; Filename: "{app}\FastClip.exe"; Tasks: desktopicon; Check: not Updating
 
 [Registry]
-Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "FastClip"; ValueData: """{app}\FastClip.exe"""; Tasks: autostart
+Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "FastClip"; ValueData: """{app}\FastClip.exe"""; Tasks: autostart; Check: not Updating
 
 [Run]
 Filename: "{app}\FastClip.exe"; Description: "{cm:LaunchProgram,FastClip}"; Flags: nowait postinstall skipifsilent
@@ -55,13 +55,40 @@ Filename: "{app}\FastClip.exe"; Description: "{cm:LaunchProgram,FastClip}"; Flag
 Filename: "{app}\FastClip.exe"; Parameters: "--quit"; RunOnceId: "quit"
 
 [Code]
+var Closed: String;
+
+{ Программа обновляет сама себя: установщик работает молча, автозапуск и значки не трогает, а в конце запускает её снова. }
+function Updating: Boolean;
+begin
+  Result := ExpandConstant('{param:update|0}') = '1';
+end;
+
+function DataArg: String;
+begin
+  Result := ExpandConstant('{param:data|}');
+  if Result <> '' then Result := ' --data "' + Result + '"';
+end;
+
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 var Exe: String; Code: Integer;
 begin
   Exe := ExpandConstant('{app}\FastClip.exe');
   if FileExists(Exe) then
-    if not Exec(Exe, '--quit', '', SW_HIDE, ewWaitUntilTerminated, Code) or (Code <> 0) then
-      Result := CustomMessage('CloseFirst');
+    if not Exec(Exe, '--quit' + DataArg, '', SW_HIDE, ewWaitUntilTerminated, Code) or (Code <> 0) then
+      Result := CustomMessage('CloseFirst')
+    else
+      Closed := Exe;
+end;
+
+{ Вызывается и после неудачи: тогда снова запустится прежняя версия. }
+procedure DeinitializeSetup;
+var Code: Integer; Args: String;
+begin
+  if Updating and (Closed <> '') then begin
+    Args := DataArg;
+    if ExpandConstant('{param:noui|0}') = '1' then Args := Args + ' --no-ui';
+    Exec(Closed, Trim(Args), '', SW_SHOWNORMAL, ewNoWait, Code);
+  end;
 end;
 
 { Автозапуск убираем, только если он ведёт на удаляемую копию. История остаётся на месте. }

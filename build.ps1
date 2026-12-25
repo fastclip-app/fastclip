@@ -1,12 +1,13 @@
 ﻿# Сборка FastClip: оба exe машинным кодом (NativeAOT) в папку app
-param([string]$To, [string]$Version = '1.0.0')   # другая папка вместо app
+param([string]$To, [string]$Version)   # другая папка вместо app; номер версии по умолчанию в src/Directory.Build.props
 $ErrorActionPreference = 'Stop'
 $root = $PSScriptRoot; $out = if ($To) { $To } else { Join-Path $root 'app' }; $tmp = Join-Path $env:TEMP 'fastclip-publish'
 $env:DOTNET_CLI_TELEMETRY_OPTOUT = 1
 $env:PATH = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer;$env:PATH"   # vswhere нужен компоновщику
 Remove-Item $tmp -Recurse -Force -ErrorAction SilentlyContinue
 foreach ($p in 'UI', 'Agent') {
-    dotnet publish "$root\src\$p" -c Release -v q -nologo -p:Version=$Version -o "$tmp"
+    $v = if ($Version) { "-p:Version=$Version" }
+    dotnet publish "$root\src\$p" -c Release -v q -nologo $v -o "$tmp"
     if ($LASTEXITCODE) { throw "Сборка $p не удалась" }
 }
 # языки интерфейса WinUI: оставляем русский и английский

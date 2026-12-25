@@ -316,6 +316,28 @@ public sealed class Store : IDisposable
         return Math.Max(0, a - 1);
     }
 
+    /// <summary>Сколько записей из этих номеров (по возрастанию) пришлось на каждый день по местному времени.</summary>
+    public Dictionary<DateTime, int> Days(long[] ids)
+    {
+        var days = new Dictionary<DateTime, int>(); if (ids.Length == 0) return days;
+        using var s = Main.Prep("SELECT id,time FROM clips WHERE id>=?1 AND id<=?2 ORDER BY id"); s.Bind(1, ids[0]).Bind(2, ids[^1]);
+        long from = 0, to = 0; int n = 0, i = 0; DateTime day = default; // соседние записи обычно одного дня: часовой пояс считаем один раз на день
+        while (i < ids.Length && s.Step())
+        {
+            long id = s.Long(0); while (i < ids.Length && ids[i] < id) i++;
+            if (i == ids.Length || ids[i] != id) continue;
+            long t = s.Long(1); i++;
+            if (t < from || t >= to)
+            {
+                if (n > 0) days[day] = days.GetValueOrDefault(day) + n;
+                n = 0; day = DateTimeOffset.FromUnixTimeMilliseconds(t).LocalDateTime.Date; from = new DateTimeOffset(day).ToUnixTimeMilliseconds(); to = new DateTimeOffset(day.AddDays(1)).ToUnixTimeMilliseconds();
+            }
+            n++;
+        }
+        if (n > 0) days[day] = days.GetValueOrDefault(day) + n;
+        return days;
+    }
+
     /// <summary>Окончательно убирает записи, удалённые раньше указанного времени.</summary>
     public int Purge(long before)
     {

@@ -1,0 +1,4 @@
+<Project>
+  <!-- Единственное место с номером версии. Выпуск: такой же тег v… на GitHub -->
+  <PropertyGroup><Version>1.2.0</Version></PropertyGroup>
+</Project>
