@@ -30,6 +30,7 @@ static class Updating {
     Set(w); using (var hold = new FileStream(Path.Combine(app, "p.exe"), FileMode.Open, FileAccess.Read, FileShare.Read)) Ok(Throws<IOException>(() => Update.Swap(from, app, old, 300)), "файл занят"); Ok(Show(app).Replace(" new.dll=2", "") == was, "после неудачи всё на месте: " + Show(app)); }
 
   /// Настоящие программы двух версий: переносная, сломанный выпуск, установщик. Буфер не читается, клавиши не занимаются.
+  /// distNew = github: старая версия обновляется с настоящей страницы выпусков.
   public static int E2E(string distOld, string vOld, string distNew, string vNew) {
     int bad = 0; void Ok(bool c, string n) { if (!c) bad++; Console.WriteLine((c ? "ok   " : "FAIL ") + n); }
     bool Until(Func<bool> f, int ms) { long t = Environment.TickCount64 + ms; while (!f()) { if (Environment.TickCount64 > t) return false; Thread.Sleep(100); } return true; }
@@ -49,6 +50,7 @@ static class Updating {
     string log = "";
     try {
       string app = Path.Combine(tmp, "p", "FastClip"), data = Path.Combine(app, "data"); ZipFile.ExtractToDirectory(Path.Combine(distOld, $"FastClip-{vOld}-portable.zip"), Path.Combine(tmp, "p")); Prepare(data);
+      if (distNew == "github") { srv.Version = vNew = Update.Latest(Update.Home)!.ToString(); Start(Path.Combine(app, "FastClip.exe"), "--no-ui"); Go("с GitHub", app, data, vNew, true); Quit(data); log = File.ReadAllText(Path.Combine(data, "fastclip.log")); throw new OperationCanceledException(); }
       srv.Dir = distNew; srv.Version = vNew; Start(Path.Combine(app, "FastClip.exe"), "--no-ui", "--update-from", srv.Home); Go("переносная", app, data, vNew, true); Ok(File.Exists(Path.Combine(app, "portable.txt")), "переносная: осталась переносной"); Ok(Until(() => !Directory.Exists(Path.Combine(app, "update")), 40000), "переносная: за собой убрано");
       // выпуск, в котором программа не запускается, и выпуск, где она сразу закрывается с ошибкой
       foreach (var (name, exe) in new[] { ("битый exe", (string?)null), ("падает при запуске", Path.Combine(Environment.SystemDirectory, "where.exe")) }) {
@@ -60,6 +62,6 @@ static class Updating {
       srv.Dir = distNew; srv.Version = vNew; Start(Path.Combine(inst, "FastClip.exe"), "--data", sd, "--no-ui", "--update-from", srv.Home); Go("установленная", inst, sd, vNew, true);
       Ok((Microsoft.Win32.Registry.GetValue(@"HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Run", "FastClip", null) as string) == run, "автозапуск не тронут"); Quit(sd); log += "--- установленная\n" + File.ReadAllText(Path.Combine(sd, "fastclip.log"));
       Start(Path.Combine(inst, "unins000.exe"), "/VERYSILENT", "/SUPPRESSMSGBOXES").WaitForExit(); Ok(Until(() => !File.Exists(Path.Combine(inst, "FastClip.exe")), 20000), "удаление");
-    } catch (Exception e) { bad++; Console.WriteLine("EXCEPTION " + e); }
+    } catch (OperationCanceledException) { } catch (Exception e) { bad++; Console.WriteLine("EXCEPTION " + e); }
     Console.WriteLine("журнал:\n" + log); Thread.Sleep(1000); try { Directory.Delete(tmp, true); } catch (Exception e) { Console.WriteLine("осталась папка: " + e.Message); } Console.WriteLine($"ошибок: {bad}"); return bad; }
 }
